@@ -1,3 +1,3 @@
 """Single version source for the header, diagnostics, and backup manifests."""
 
-VERSION = '2.6.31'
+VERSION = '2.6.39'

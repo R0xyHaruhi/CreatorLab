@@ -10,6 +10,8 @@ AXIS_NAMES={'触达':'播放触达','喜欢':'点赞','讨论':'评论','收藏'
 
 def like_diagnosis(rows,target,min_views=1000,min_refs=3,scope='all'):
     views=metric_value(target,'views');likes=metric_value(target,'likes');rate=metric_value(target,'like_ratio')
+    if pair:=target.get('_ratio_pairs',{}).get('likes'):
+        likes=pair['numerator']
     result=dict(views=views,likes=likes,rate=rate,n=0,min_views=min_views,median_rate=None,median_views=None,
                 relative=None,state='missing',message='缺少可比的播放或点赞观测，暂不判断点赞转化。')
     if not eligible([target]) or rate is None:return result

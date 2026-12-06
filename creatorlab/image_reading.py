@@ -12,22 +12,42 @@ def valid(key,value):
     return key in ('swipe_away_rate','text_expand_rate') and 0<=value<=1
 
 
-def save(db,pid,values,observed_at=None):
+def save(db,pid,values,observed_at=None,source='manual_image_count'):
     at=observed_at or utcnow()
     with connect(db) as con:
-        con.execute('CREATE TABLE IF NOT EXISTS clab_image_observations(id INTEGER PRIMARY KEY,post_id INTEGER NOT NULL,metric TEXT NOT NULL,value REAL NOT NULL,observed_at TEXT NOT NULL)')
+        con.execute('CREATE TABLE IF NOT EXISTS clab_image_observations(id INTEGER PRIMARY KEY,post_id INTEGER NOT NULL,metric TEXT NOT NULL,value REAL NOT NULL,observed_at TEXT NOT NULL,source TEXT)')
+        if 'source' not in {row['name'] for row in con.execute('PRAGMA table_info(clab_image_observations)')}:
+            con.execute('ALTER TABLE clab_image_observations ADD COLUMN source TEXT')
         for key in FIELDS:
             v=values.get(key)
-            if valid(key,v):con.execute('INSERT INTO clab_image_observations(post_id,metric,value,observed_at) VALUES(?,?,?,?)',(pid,key,v,at))
+            if valid(key,v):con.execute('INSERT INTO clab_image_observations(post_id,metric,value,observed_at,source) VALUES(?,?,?,?,?)',(pid,key,v,at,source))
 
 
 def enrich(db,rows):
     with connect(db) as con:
         if not con.execute("SELECT 1 FROM sqlite_master WHERE name='clab_image_observations'").fetchone():return rows
-        found={}
+        found={};counts={}
         for r in con.execute('SELECT * FROM clab_image_observations ORDER BY observed_at,id'):
-            item=found.setdefault(r['post_id'],{'image_observed_at':{}})
+            item=found.setdefault(r['post_id'],{'image_observed_at':{},'image_field_source':{}})
+            source=dict(r).get('source') or 'legacy_unknown'
             item[r['metric']]=r['value'];item['image_observed_at'][r['metric']]=r['observed_at']
+            item['image_field_source'][r['metric']]=source
+            if r['metric']=='image_count':counts.setdefault(r['post_id'],[]).append((r['value'],r['observed_at'],source))
+    from creatorlab.measurements import timestamp,RATIO_TOLERANCE
+    for post_id,item in found.items():
+        item['_image_depth_pair']=None
+        if not valid('avg_image_views',item.get('avg_image_views')):continue
+        average_at=timestamp(item['image_observed_at']['avg_image_views'])
+        average_source=item['image_field_source']['avg_image_views']
+        for count,count_at,source in reversed(counts.get(post_id,[])):
+            at=timestamp(count_at)
+            # An exact count verified on this work is structural metadata.
+            if source not in (average_source,'manual_image_count','douyin_public_page') or not at or not average_at:continue
+            if abs(average_at-at)<=RATIO_TOLERANCE and count>=item['avg_image_views']:
+                item['_image_depth_pair']={'count':count,'average':item['avg_image_views'],'count_at':count_at,
+                                           'average_at':item['image_observed_at']['avg_image_views'],'count_source':source,
+                                           'average_source':average_source}
+                break
     return [dict(r,**found.get(r['id'],{})) for r in rows]
 
 
@@ -35,6 +55,9 @@ def value(row,key):
     window=row.get('analysis_window')
     if row.get('media_format')!='image' or (isinstance(window,str) and window not in ('','当前累计')):return None
     if key=='image_depth':
+        if '_image_depth_pair' in row:
+            pair=row['_image_depth_pair']
+            return pair['average']/pair['count'] if pair else None
         total=row.get('image_count');average=row.get('avg_image_views')
         if not valid('image_count',total) or not valid('avg_image_views',average) or average>total:return None
         from creatorlab.measurements import timestamp

@@ -4,6 +4,8 @@ import math
 from creatorlab.hub import connect,METRIC_FIELDS,utcnow
 
 WINDOWS={'24小时':(24,2),'7天':(168,12),'30天':(720,24)}
+RATIO_COUNTS=('likes','comments','shares','favorites','coins','danmaku')
+RATIO_TOLERANCE=timedelta(hours=2)
 
 
 def timestamp(value):
@@ -52,9 +54,18 @@ def window_metrics(db,post,window,now=None):
     for r in rows:
         distance=abs((timestamp(r['observed_at'])-target).total_seconds())
         if r['metric'] not in selected or distance<selected[r['metric']][0]:selected[r['metric']]=(distance,dict(r))
-    values={k:v[1]['value'] for k,v in selected.items()};observed={k:v[1]['observed_at'] for k,v in selected.items()}
+    points={key:value[1] for key,value in selected.items()}
+    values={k:v['value'] for k,v in points.items()};observed={k:v['observed_at'] for k,v in points.items()}
+    sources={k:v['source'] for k,v in points.items()}
+    pairs={}
+    if view:=points.get('views'):
+        for key in RATIO_COUNTS:
+            candidates=[row for row in rows if row['metric']==key and row['source']==view['source']
+                        and abs(timestamp(row['observed_at'])-timestamp(view['observed_at']))<=RATIO_TOLERANCE]
+            if candidates:pairs[key]=ratio_pair(max(candidates,key=lambda row:row['observed_at']),view)
     status='已有窗口观测' if 'views' in values else '待补采' if now<=target+timedelta(hours=tol) else '窗口已错过，不能回推'
-    return dict(status=status,target=target.isoformat(),metrics=values,observed=observed)
+    return dict(status=status,target=target.isoformat(),metrics=values,observed=observed,
+                sources=sources,ratio_pairs=pairs)
 
 
 def window_rows(db,rows,window,now=None):
@@ -62,9 +73,12 @@ def window_rows(db,rows,window,now=None):
     for r in rows:
         found=window_metrics(db,r,window,now);statuses.append({'作品':r['title'],'窗口状态':found['status'],'目标时间':found.get('target','未知')})
         if found['metrics'].get('views') is None:continue
-        item=dict(r,**{k:found['metrics'].get(k) for k in METRIC_FIELDS},metric_recorded_at=found['observed'].get('views'),analysis_window=window,field_observed_at=found['observed'])
-        # Ratios require numerator and denominator observed close together.
-        item['_ratio_allowed']={k:bool(k in found['observed'] and 'views' in found['observed'] and abs((timestamp(found['observed'][k])-timestamp(found['observed']['views'])).total_seconds())<=7200) for k in ('likes','comments','shares','favorites','coins','danmaku')}
+        item=dict(r,**{k:found['metrics'].get(k) for k in METRIC_FIELDS},metric_recorded_at=found['observed'].get('views'),
+                  analysis_window=window,field_observed_at=found['observed'],field_source=found['sources'])
+        item['field_missing']={key:{'reason':'固定窗口内没有有效观测'}
+                               for key in METRIC_FIELDS if key not in found['metrics']}
+        item['_ratio_pairs']=found['ratio_pairs']
+        item['_ratio_allowed']={key:key in found['ratio_pairs'] for key in RATIO_COUNTS}
         result.append(item)
     return result,statuses
 
@@ -80,11 +94,39 @@ def due_windows(db,rows,now=None):
 
 def latest_observed(db):
     init_measurements(db)
-    with connect(db) as con:rows=con.execute('''SELECT post_id,metric,value,observed_at FROM (
-      SELECT post_id,metric,value,observed_at,ROW_NUMBER() OVER(PARTITION BY post_id,metric ORDER BY observed_at DESC,id DESC) AS rank
+    with connect(db) as con:rows=con.execute('''SELECT post_id,metric,value,observed_at,source FROM (
+      SELECT post_id,metric,value,observed_at,source,ROW_NUMBER() OVER(PARTITION BY post_id,metric ORDER BY observed_at DESC,id DESC) AS rank
       FROM clab_metric_observations) WHERE rank=1''').fetchall()
     result={}
-    for r in rows:result.setdefault(r['post_id'],{})[r['metric']]=dict(value=r['value'],observed_at=r['observed_at'])
+    for r in rows:result.setdefault(r['post_id'],{})[r['metric']]=dict(value=r['value'],observed_at=r['observed_at'],source=r['source'])
+    return result
+
+
+def ratio_pair(numerator, denominator):
+    return dict(numerator=numerator['value'], denominator=denominator['value'],
+                numerator_at=numerator['observed_at'], denominator_at=denominator['observed_at'],
+                source=denominator['source'])
+
+
+def cumulative_ratio_pairs(db):
+    """Use the latest views and the latest compatible numerator for those views."""
+    with connect(db) as con:
+        rows=con.execute('''WITH views AS (
+            SELECT *, ROW_NUMBER() OVER(PARTITION BY post_id ORDER BY observed_at DESC,id DESC) AS rank
+            FROM clab_metric_observations WHERE metric='views'
+        ), matched AS (
+            SELECT n.post_id,n.metric,n.value AS numerator,v.value AS denominator,n.source,
+                   n.observed_at AS numerator_at,v.observed_at AS denominator_at,
+                   ROW_NUMBER() OVER(PARTITION BY n.post_id,n.metric ORDER BY n.observed_at DESC,n.id DESC) AS rank
+            FROM views v JOIN clab_metric_observations n ON n.post_id=v.post_id AND n.source=v.source
+            WHERE v.rank=1 AND v.value>0 AND n.metric IN ('likes','comments','shares','favorites','coins','danmaku')
+              AND n.observed_at BETWEEN strftime('%Y-%m-%dT%H:%M:%S',v.observed_at,'-2 hours')
+                                    AND strftime('%Y-%m-%dT%H:%M:%S',v.observed_at,'+2 hours') || 'Z'
+              AND ABS((julianday(n.observed_at)-julianday(v.observed_at))*86400)<=7200.001
+        ) SELECT post_id,metric,numerator,denominator,numerator_at,denominator_at,source FROM matched WHERE rank=1''').fetchall()
+    result={}
+    for row in rows:
+        result.setdefault(row['post_id'],{})[row['metric']]={key:row[key] for key in row.keys() if key not in ('post_id','metric')}
     return result
 
 

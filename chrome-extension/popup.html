@@ -20,7 +20,10 @@ body{width:360px;padding:16px;font:14px system-ui,sans-serif;color:#17202a;backg
 <div class="muted">先打开抖音创作者中心 → 内容管理。只读取当前页面已经加载的作品，翻页后可以再读取下一批。导入前请人工核对标题和数字。</div>
 <button id="batchRead">① 批量读取当前页面</button>
 <div id="batchSummary" class="muted"></div><div id="batchList"></div>
-<button id="batchSend">② 确认并批量保存</button></div><div class="muted">单条作品仍可使用下方功能：在作品管理页点击「点选一条作品」，然后在网页上点击对应作品的数据区域；重新打开扩展核对。无法自动获得链接时请自行复制该视频链接。</div>
+<button id="batchCopyAll">复制已加载作品</button>
+<button id="batchCopySelected">复制勾选作品</button>
+<p class="muted">复制后可粘贴到 Excel。保存前请核对当前抖音账号与勾选作品。本批记录进入本机原始导入区。</p>
+<button id="batchSend">确认并批量保存</button></div><div class="muted">单条作品仍可使用下方功能：在作品管理页点击「点选一条作品」，然后在网页上点击对应作品的数据区域；重新打开扩展核对。无法自动获得链接时请自行复制该视频链接。</div>
 <button id="pick">① 在页面点选一条作品（推荐）</button>
 <button id="read" class="secondary">或者：读取已选中的作品文字</button>
 <label>作品链接 <input id="url" placeholder="https://www.douyin.com/video/..."></label>

@@ -48,18 +48,18 @@ def import_panel(db,root,host=None,show_status=True):
         st.caption('快速模式先建立可用结果；定向补采只处理缺失项和当前到期窗口。预算不保证网络耗时，随时可停止。')
         creator=st.checkbox('采集本人创作中心概览（需登录）',value=False,key='bili_creator_overview')
         running=job_running(root)
-        if st.button('一键导入B站作品',key='bili_start',disabled=running,use_container_width=True,type='primary'):
+        if st.button('一键导入B站作品',key='bili_start',disabled=running,width='stretch',type='primary'):
             try:
                 uid=parse_uid(value)
                 launch_import(db,root,uid,details,retry_only,creator,budget)
-                st.success('导入窗口即将打开。完成后点击「刷新作品库」。')
+                st.info('正在打开采集窗口。请在任务详情查看本轮读取、入库结果或平台限制。')
             except (ValueError,OSError) as exc:st.error(str(exc))
         status={};path=local/'bilibili_sync_status.json'
         try:
             if path.exists():status=json.loads(path.read_text(encoding='utf-8'))
         except (ValueError,OSError):pass
         if status and show_status:
-            states={'starting':'启动中','waiting_login':'等待页面加载 / 登录或验证','collecting':'导入中','details':'补充互动指标','creator':'等待创作中心数据','covers':'保存作品封面','completed':'本轮公开指标已读取','partial':'作品已保存，指标尚未补齐','empty':'没有公开投稿','stopped':'已停止','error':'需要处理'}
+            states={'starting':'启动中','waiting_login':'等待页面加载 / 登录或验证','collecting':'导入中','details':'补充互动指标','creator':'等待创作中心数据','covers':'保存作品封面','completed':'本轮公开指标已读取','partial':'已保存部分结果','empty':'来源确认无公开投稿','stopped':'已停止','error':'需要处理','restricted':'B站限制访问，已停止'}
             st.write('状态：'+states.get(status.get('state'),'等待导入'))
             if status.get('uid'):st.caption('目标UID：'+str(status['uid']))
             if status.get('private_count'):st.caption(f"其中 {status['private_count']} 条为页面确认的仅自己可见作品，保留清单，不参加公开表现评分。")
@@ -88,7 +88,7 @@ def import_panel(db,root,host=None,show_status=True):
                     st.caption('再次选择“补齐缺失 / 到期窗口”即可继续，不需要重导全部作品。')
 
             if status.get('warning'):st.warning(status['warning'])
-            if status.get('state')=='error':st.error('请处理提示后重试；已保存的数据不会丢失。')
+            if status.get('state') in ('error','restricted'):st.error('请处理提示后重试。已保存的作品仍可查看。')
         a,b=st.columns(2)
         if a.button('刷新作品库',key='bili_refresh',use_container_width=True):st.rerun()
         if b.button('停止导入',key='bili_stop',disabled=not running,use_container_width=True):

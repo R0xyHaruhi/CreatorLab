@@ -4,6 +4,7 @@ import streamlit as st
 from creatorlab.hub import projects,add_project,assign_project,fmt_count,fmt_rate
 from creatorlab.appearance import table
 from creatorlab.feedback import notify
+from creatorlab.reporting import metric_value
 
 
 def project_panel(DB,global_posts):
@@ -32,7 +33,7 @@ def project_panel(DB,global_posts):
                 table(pd.DataFrame([{'平台':'抖音' if r['platform']=='douyin' else 'B站',
                  '作品':r['title'],'播放':fmt_count(r['views']), '点赞':fmt_count(r['likes']),
                  '评论':fmt_count(r['comments']), '播放/点赞比（展示参考）':
-                 fmt_rate(r['likes']/r['views']) if r['views'] and r['likes'] is not None else '—'} for r in members]),hide_index=True,width="stretch")
+                 fmt_rate(metric_value(r,'like_ratio'))} for r in members]),hide_index=True,width="stretch")
                 st.caption('点赞/播放比仅为按当前数据计算的参考值；不同平台推荐流量和指标口径不完全一致。')
     else:st.info('先添加作品和创建内容项目，就能开始关联。')
 

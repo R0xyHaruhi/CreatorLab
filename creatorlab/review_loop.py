@@ -19,12 +19,13 @@ def init_loop(db):
 
 
 def starter_observations(rows):
+    from creatorlab.reporting import metric_value as work_metric
     good=[r for r in rows if (r.get('views') or 0)>0 and r.get('visibility') not in ('private','unlisted','deleted')]
     if not good:return [('先建立第一条可靠记录','同步一条公开作品的播放量，或手动录入原页面数据。'),('准备一条具体作品','封面与标题用于复盘，不会根据空数据评分。'),('为下一条建立观察点','保存精确发布时间，之后记录24小时与7天表现。')]
-    best=max(good,key=lambda r:r['views']);likes=[r for r in good if r.get('likes') is not None and r.get('_ratio_allowed',{}).get('likes',True)]
+    best=max(good,key=lambda r:r['views']);likes=[(value,r) for r in good if (value:=work_metric(r,'like_ratio')) is not None]
     first=('先看一条代表作',f'「{best["title"][:50]}」该观测口径播放 {best["views"]:,}。先回看它的选题和开头；不据此解释原因。')
     if len(likes)>=2:
-        r=max(likes,key=lambda r:r['likes']/r['views']);second=('找一条反馈好的作品',f'「{r["title"][:50]}」点赞/播放约 {100*r["likes"]/r["views"]:.1f}%。样本少时只作对照线索，不判胜负。')
+        value,r=max(likes,key=lambda pair:pair[0]);second=('找一条反馈好的作品',f'「{r["title"][:50]}」点赞/播放约 {100*value:.1f}%。样本少时只作对照线索，不判胜负。')
     else:second=('当前最值得补的数据','补上至少一条作品的点赞、收藏或留存记录，才能同时看播放与观众反馈。')
     return [first,second,('这次只改一件事','选择开头、封面或表达中的一个改动，关联下一条作品，并在相同发布窗口复盘。')]
 
@@ -49,6 +50,9 @@ def metric_value(found,metric):
     ratios={'like_ratio':'likes','share_ratio':'shares','comment_ratio':'comments','favorite_ratio':'favorites','coin_ratio':'coins','danmaku_ratio':'danmaku'}
     if metric not in ratios:return raw.get(metric)
     key=ratios[metric];views=raw.get('views')
+    if 'ratio_pairs' in found:
+        pair=found['ratio_pairs'].get(key)
+        return pair['numerator']/pair['denominator'] if pair and pair['denominator']>0 else None
     from creatorlab.measurements import timestamp
     times=found['observed']
     if not views or raw.get(key) is None or key not in times or 'views' not in times:return None

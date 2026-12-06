@@ -141,19 +141,44 @@ def settings_page():
     if view=='同步与进度':
         st.write('同步后的作品会出现在“作品库”，随后到“看作品”复盘。')
         from creatorlab.task_feedback import panel as task_feedback_panel
-        task_feedback_panel(db,root,platform)
+        aid=None
         if platform=='douyin':
-            from creatorlab.douyin_ui import sidebar_panel,review_captures
-            sidebar_panel(db,root,host=st)
+            from creatorlab.hub import accounts
+            from creatorlab.bilibili_import import job_running
+            from creatorlab.douyin_ui import launch,sidebar_panel,review_captures
+            own={a['id']:a['display_name'] for a in accounts(db) if a['platform']=='douyin' and a['is_self']}
+            if own:
+                aid=st.selectbox('本次同步账号',list(own),format_func=own.__getitem__,key='capture_official_account')
+            task_feedback_panel(db,root,platform,aid)
+            if aid is not None:
+                st.caption('快速更新作品资料用官方 CLI。补播放、完播和图文阅读需要打开创作者中心窗口，出现登录或验证码时请在窗口处理。')
+                from creatorlab.platforms import COMMON,EXTRAS
+                labels=dict(COMMON+EXTRAS['douyin'])
+                labels['avg_image_views']='平均浏览图片数'
+                from collections import Counter
+                missing=Counter(key for row in ctx['rows'] if row['account_id']==aid
+                                and row.get('visibility') not in ('private','deleted','unlisted')
+                                for key in row.get('field_missing',{}) if key in ('views','completion_rate','avg_image_views'))
+                if missing:
+                    st.caption('当前待补：'+'、'.join(f'{labels[key]} {count} 条' for key,count in missing.items()))
+                if st.button('用网页补采详细指标',key='dy_unified_repair',type='primary',disabled=job_running(root,'douyin')):
+                    try:
+                        launch(db,root,repair=True,account_id=aid)
+                        st.toast('正在打开采集窗口')
+                    except (ValueError,OSError) as exc:st.error(str(exc))
+            from creatorlab.douyin_official_ui import connection_panel
+            connection_panel(db,aid)
+            sidebar_panel(db,root,host=st,account_id=aid)
             from creatorlab.auto_update_ui import panel as automatic_update_panel
             automatic_update_panel(db,root)
-            review_captures(db,root)
+            review_captures(db,root,account_id=aid)
         else:
+            task_feedback_panel(db,root,platform)
             from creatorlab.bilibili_ui import import_panel
             import_panel(db,root,host=st,show_status=False)
         from creatorlab.task_ui import task_center
         with st.expander('任务详情与缺项补采'):
-            task_center(db,root,platform,show_review=platform!='douyin')
+            task_center(db,root,platform,show_review=platform!='douyin',account_id=aid)
         if st.button('添加账号或导入文件',key='settings_add_account'):
             route(SETTINGS,settings_view='账号与文件导入',settings_import_method=None)
     elif view=='账号与文件导入':

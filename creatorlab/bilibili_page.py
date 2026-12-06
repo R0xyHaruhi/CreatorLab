@@ -8,9 +8,15 @@ from html import unescape
 from urllib.parse import urlparse
 
 
-def space_route(url,uid):
+def space_path(url):
     p=urlparse(url)
-    return p.hostname=='space.bilibili.com' and p.path.rstrip('/') in (f'/{uid}/upload/video',f'/{uid}/video')
+    if p.scheme!='https' or p.netloc!='space.bilibili.com':return ()
+    parts=tuple(p.path.strip('/').split('/'))
+    return parts[1:] if parts[:1]==('zh-Hans',) else parts
+
+
+def space_route(url,uid):
+    return space_path(url) in ((str(uid),'upload','video'),(str(uid),'video'))
 
 
 def verification_page(page):

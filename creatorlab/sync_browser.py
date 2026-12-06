@@ -193,7 +193,13 @@ def _start(db,root,budget=300,account_id=None,mode='full'):
         if not valid:return
         if public_detail:
             from creatorlab.work_formats import preserve_confirmed_formats
-            valid=preserve_confirmed_formats(valid,rows)
+            from creatorlab.hub import METRIC_FIELDS
+            details=[]
+            for row in preserve_confirmed_formats(valid,rows):
+                previous=rows.get(row['video_id'],{})
+                details.append(dict(row,source='douyin_public_page',**{
+                    field:None for field in METRIC_FIELDS if previous.get(field) is not None}))
+            valid=details
         staged=[r for r in valid if mode!='existing' or r['video_id'] in known_ids]
         if staged:stage_rows(db,run_id,staged)
         for r in valid:
@@ -384,7 +390,7 @@ def _start(db,root,budget=300,account_id=None,mode='full'):
                                 total_images=public_count(detail,item)
                                 if total_images is not None:break
                                 detail.wait_for_timeout(1000)
-                            if total_images is not None:persist([dict(video_id=item['video_id'],title=item['title'],image_count=total_images,owner_key=item.get('owner_key'))])
+                            if total_images is not None:persist([dict(video_id=item['video_id'],title=item['title'],image_count=total_images,owner_key=item.get('owner_key'))],public_detail=True)
                         from creatorlab.covers import capture_visible,fetch_browser_cover
                         capture_visible(detail,db)
                         current=rows[item['video_id']]

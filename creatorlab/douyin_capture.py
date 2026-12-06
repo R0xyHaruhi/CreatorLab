@@ -38,12 +38,14 @@ def stage_rows(db,run_id,rows,observed_at=None):
         from creatorlab.image_reading import FIELDS,valid
         clean.update({k:row[k] for k in FIELDS if valid(k,row.get(k))})
         clean.update({k:row.get(k) for k in ('video_id','title','published_at','url','cover_url','visibility','owner_key','media_format')})
+        if row.get('source') in ('douyin_official_cli','douyin_public_page'):
+            clean['source'] = row['source']
         if not str(clean.get('video_id') or '').isdigit() or not str(clean.get('title') or '').strip():raise ValueError('采集记录缺少作品标识')
         safe.append(clean)
     owners={}
     for row in safe:
         if row.get('owner_key'):
-            key=str(row['owner_key']);kind=key.split(':',1)[0] if key.startswith(('uid:','sec:')) else 'raw'
+            key=str(row['owner_key']);kind=key.split(':',1)[0] if key.startswith(('uid:','sec:','official:')) else 'raw'
             if kind in owners and owners[kind]!=key:raise ValueError('这一批出现多个作者标识，已暂停保存，请核对登录账号')
             owners[kind]=key
     with connect(db) as con:
@@ -77,6 +79,11 @@ def pending_captures(db):
             known={r[0] for r in con.execute('SELECT external_id FROM hub_posts WHERE account_id=?',(run['account_id'],))}
             run['new_count']=len(set(seen)-known)
             run['count']=len(seen);run['preview']=sorted(seen.values(),key=lambda r:r['video_id'] in known)[:5]
+            from creatorlab.image_reading import FIELDS as image_fields
+            fields=(*METRIC_FIELDS,*image_fields)
+            run['coverage']={key:count for key in fields
+                             if (count:=sum(row.get(key) is not None for row in seen.values()))}
+            run['source']='douyin_official_cli' if any(r.get('source')=='douyin_official_cli' for r in seen.values()) else 'douyin_creator_center'
             run['_signature']=capture_signature(run,seen)
     # Compare all IDs, never just the preview. Repeated measurements of the
     # same works share one confirmation; every original event stays intact.
@@ -90,7 +97,7 @@ def pending_captures(db):
 
 
 def capture_signature(run,rows):
-    return json.dumps([run['account_id'],json.loads(run.get('owner_key') or '{}'),
+    return json.dumps([run['account_id'],json.loads(run.get('owner_key') or '{}'),run['source'],
                        sorted(rows)],sort_keys=True,ensure_ascii=False)
 
 
@@ -151,6 +158,15 @@ def commit_capture(db,run_id,account_id,require_bound=False,require_known=False)
             binding=con.execute('SELECT owner_json FROM clab_dy_owners WHERE account_id=?',(account_id,)).fetchone()
             bound=json.loads(binding['owner_json']) if binding else {}
             if any(k in bound and bound[k]!=v for k,v in owners.items()):raise ValueError('作者标识与此前确认的账号不同，请选择正确账号后重新采集')
+            if official := owners.get('official'):
+                other_bindings = con.execute('SELECT owner_json FROM clab_dy_owners WHERE account_id!=?', (account_id,))
+                if any(json.loads(r['owner_json']).get('official') == official for r in other_bindings):
+                    raise ValueError('此官方登录已绑定另一个本机账号，请选择原账号。')
+                if con.execute('''SELECT 1 FROM clab_dy_events e JOIN hub_posts p ON p.external_id=e.video_id
+                    JOIN hub_accounts a ON a.id=p.account_id
+                    WHERE e.run_id=? AND a.platform='douyin' AND p.account_id!=? LIMIT 1''',
+                    (run_id, account_id)).fetchone():
+                    raise ValueError('这批作品中有作品已在另一个抖音账号下，请核对入库目标。')
             if require_bound and (not bound or not owners or not any(bound.get(k)==v for k,v in owners.items())):raise ValueError('作者归属尚未确认，请先核对本批作品')
             if require_known and not known_capture_ids(con,run):raise ValueError('作品ID归属不明确，请核对本批作品')
         group=next((r for r in pending_captures(db) if run_id in [r['id'],*r['duplicate_ids']]),None)
@@ -162,16 +178,25 @@ def commit_capture(db,run_id,account_id,require_bound=False,require_known=False)
                     key=lambda e:(e['observed_at'],e['id']))
         backup=backup_database(db,'before-capture-import')
         try:
+            from creatorlab.image_reading import FIELDS as image_fields
+            from creatorlab.image_reading import save
+            observed={}
             for e in events:
                 row=json.loads(e['row_json'])
+                source=row.get('source','douyin_creator_center')
                 pid=upsert_post(db,account_id,row['title'],row['video_id'],row.get('published_at'),row.get('url'),
-                  metrics={k:row.get(k) for k in METRIC_FIELDS},source='douyin_creator_center',source_ref='capture:'+e['run_id'],
+                  metrics={k:row.get(k) for k in METRIC_FIELDS},source=source,source_ref='capture:'+e['run_id'],
                   cover_url=row.get('cover_url'),visibility=row.get('visibility'),observed_at=e['observed_at'])
                 from creatorlab.work_formats import save_format
-                save_format(db,pid,row.get('media_format'))
-                from creatorlab.image_reading import save
-                save(db,pid,row,observed_at=e['observed_at'])
+                save_format(db,pid,row.get('media_format'),replace=source=='douyin_creator_center')
+                save(db,pid,row,observed_at=e['observed_at'],source=source)
+                if source!='douyin_public_page':
+                    values, at=observed.setdefault((pid,source), (set(),e['observed_at']))
+                    values.update(key for key in (*METRIC_FIELDS,*image_fields)
+                                  if row.get(key) is not None)
+                    observed[pid,source]=(values,max(at,e['observed_at']))
             with connect(db) as con:
+                update_field_gaps(con,observed)
                 con.execute("UPDATE clab_dy_runs SET state='committed' WHERE id=?",(run_id,))
                 # Preserve duplicate events, but do not ask to confirm them again.
                 con.executemany("UPDATE clab_dy_runs SET state='superseded' WHERE id=? AND state='review'",[(i,) for i in duplicates])
@@ -184,3 +209,44 @@ def commit_capture(db,run_id,account_id,require_bound=False,require_known=False)
             with closing(sqlite3.connect(str(backup))) as source,closing(sqlite3.connect(str(db))) as target:source.backup(target)
             raise
         return len({e['video_id'] for e in events})
+
+
+def update_field_gaps(con, observed):
+    con.execute('''CREATE TABLE IF NOT EXISTS clab_douyin_field_gaps(
+        post_id INTEGER NOT NULL REFERENCES hub_posts(id), source TEXT NOT NULL, observed_at TEXT NOT NULL,
+        returned_fields TEXT NOT NULL, PRIMARY KEY(post_id,source))''')
+    con.executemany('''INSERT INTO clab_douyin_field_gaps VALUES(?,?,?,?)
+        ON CONFLICT(post_id,source) DO UPDATE SET observed_at=excluded.observed_at,returned_fields=excluded.returned_fields
+        WHERE excluded.observed_at>=clab_douyin_field_gaps.observed_at''',
+        [(pid,source,at,json.dumps(sorted(fields))) for (pid,source),(fields,at) in observed.items()])
+
+
+def missing_field_evidence(db, rows):
+    evidence={}
+    with connect(db) as con:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='clab_douyin_field_gaps'").fetchone():
+            for item in con.execute('SELECT * FROM clab_douyin_field_gaps'):
+                evidence.setdefault(item['post_id'],{})[item['source']]=(
+                    item['observed_at'],set(json.loads(item['returned_fields'])))
+    from creatorlab.douyin_official_import import METRICS as official
+    from creatorlab.hub import RATE_FIELDS
+    from creatorlab.image_reading import FIELDS as image_fields
+    for row in rows:
+        if row['platform']!='douyin':continue
+        gaps={};latest=evidence.get(row['id'],{})
+        is_image=row.get('media_format')=='image'
+        keys=('views','likes','comments','shares','favorites')
+        keys+=image_fields if is_image else (*RATE_FIELDS,'avg_view_second')
+        for key in keys:
+            if row.get(key) is not None:continue
+            if 'douyin_creator_center' in latest and key not in latest['douyin_creator_center'][1]:
+                source='douyin_creator_center';reason='本轮网页采集未取得该字段'
+            elif ('douyin_official_cli' in latest or row.get('source')=='douyin_official_cli') and key not in (*official,'image_count'):
+                source='douyin_official_cli';reason='当前 CLI 未提供该指标，可用网页同步补采'
+            elif 'douyin_official_cli' in latest and key not in latest['douyin_official_cli'][1]:
+                source='douyin_official_cli';reason='本轮 CLI 未返回该字段'
+            else:
+                source=None;reason='未找到有效观测'
+            gaps[key]={'reason':reason,'source':source,'checked_at':latest.get(source,(None,))[0]}
+        row['field_missing']=gaps
+    return rows

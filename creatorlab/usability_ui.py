@@ -40,8 +40,9 @@ def first_import(db,platform):
                 from creatorlab.workspace import route,SETTINGS
                 route(SETTINGS,settings_view='同步与进度')
             return
-        from creatorlab.douyin_ui import actions
-        actions(db,key='first_dy',account_id=aid)
+        if st.button('首次导入抖音作品',key='first_dy_start',type='primary'):
+            from creatorlab.workspace import route,SETTINGS
+            route(SETTINGS,settings_view='同步与进度',capture_official_account=aid)
     else:
         from creatorlab.bilibili_ui import launch_import
         from creatorlab.bilibili_import import job_running

@@ -15,6 +15,9 @@ FILES={'.gitignore','.dockerignore','.env.example','AGENTS.md','HANDOFF.md','REA
        'requirements.txt','requirements.lock','requirements-dev.txt','pytest.ini','RELEASE_MANIFEST.json',
        'README.txt'}
 FORBIDDEN_DIRS={'local','artifacts','dist','private','__pycache__','.pytest_cache','.git','node_modules'}
+PRIVATE_PROFILE_DIRS={'browser_profile','browser_profiles','.playwright','.ms-playwright','.cache','.mypy_cache','.ruff_cache'}
+PRIVATE_FILENAMES={'local state','login data','cookies','secrets.toml','.env','credentials.json',
+                   'cookies.json','token.json','tokens.json','storage_state.json','storage-state.json'}
 PUBLIC_DB='assets/references/bilibili_weekly_100.sqlite3'
 TEXT={'.py','.md','.txt','.json','.toml','.yaml','.yml','.js','.mjs','.html','.css','.bat','.sh','.csv','.lock'}
 LEAKS=[('absolute user path',re.compile(r'[A-Za-z]:[/\\]Users[/\\][^\s/\\<>]+[/\\]',re.I)),
@@ -26,7 +29,11 @@ def allowed(path):
     p=Path(path);parts=p.parts;name=p.name
     if not parts or any(x in FORBIDDEN_DIRS or x.startswith('.venv') for x in parts):return False
     if p.as_posix()==PUBLIC_DB:return True
-    if name in {'Local State','Login Data','Cookies','secrets.toml','.env'}:return False
+    if any(part.lower().endswith(('_browser_profile','_browser_profiles')) for part in parts):return False
+    if any(part.lower() in PRIVATE_PROFILE_DIRS for part in parts):return False
+    filename=name.lower()
+    if filename in PRIVATE_FILENAMES or (filename.startswith('.env.') and filename!='.env.example'):return False
+    if p.suffix.lower() in {'.pem','.key','.pfx','.p12'}:return False
     if p.suffix.lower() in {'.db','.sqlite','.sqlite3','.log','.zip','.pyc','.tmp','.lock'} and name!='requirements.lock':return False
     if '-journal' in name or name.endswith(('-wal','-shm','.access.lock','.auto-update.json')):return False
     if parts[0] in DIRECTORIES:return True
@@ -40,7 +47,8 @@ def candidates(root):
     import os
     root=Path(root)
     for base,dirs,names in os.walk(root):
-        dirs[:]=[d for d in dirs if d not in FORBIDDEN_DIRS and not d.startswith('.venv')]
+        dirs[:]=[d for d in dirs if d not in FORBIDDEN_DIRS and d.lower() not in PRIVATE_PROFILE_DIRS
+                 and not d.startswith('.venv') and not d.lower().endswith(('_browser_profile','_browser_profiles'))]
         for name in names:
             p=Path(base)/name;relative=p.relative_to(root)
             if allowed(relative):yield p
@@ -84,7 +92,7 @@ def check(root,tracked=False):
     return files,issues
 
 
-def build(root,output):
+def stage(root,output):
     root=Path(root).resolve();output=Path(output).resolve()
     if output==root or output.exists():raise ValueError('Output must be a new directory; existing files are never overwritten')
     archive=output.parent/(output.name+'.zip')
@@ -92,15 +100,29 @@ def build(root,output):
     files,issues=check(root)
     if issues:raise ValueError('\n'.join(issues))
     files=[p for p in files if p.relative_to(root).as_posix()!='RELEASE_MANIFEST.json']
-    manifest={}
     for p in files:
         rel=p.relative_to(root);dest=output/rel;dest.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copy2(p,dest);manifest[rel.as_posix()]=hashlib.sha256(dest.read_bytes()).hexdigest()
+        shutil.copy2(p,dest)
+    return archive
+
+
+def archive_release(root,output,archive):
+    manifest={}
+    for p in sorted(output.rglob('*')):
+        if p.is_file():
+            with p.open('rb') as stream:
+                manifest[p.relative_to(output).as_posix()]=hashlib.file_digest(stream,'sha256').hexdigest()
     (output/'RELEASE_MANIFEST.json').write_text(json.dumps({'version':version(root),'files':manifest},ensure_ascii=False,indent=2),encoding='utf-8')
     with zipfile.ZipFile(archive,'w',zipfile.ZIP_DEFLATED) as z:
         for p in output.rglob('*'):
             if p.is_file():z.write(p,Path(output.name)/p.relative_to(output))
     return archive,len(manifest)
+
+
+def build(root,output):
+    output=Path(output).resolve()
+    archive=stage(root,output)
+    return archive_release(root,output,archive)
 
 
 def main():

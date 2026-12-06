@@ -160,7 +160,13 @@ def launch_app(python):
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--setup-only',action='store_true');parser.add_argument('--repair',action='store_true');parser.add_argument('--restore',action='store_true');args=parser.parse_args()
     try:
-        if args.repair:
+        if os.name=='nt' and (ROOT/'windows-bundled.txt').is_file():
+            python=ROOT/'runtime'/'python.exe'
+            (ROOT/'local').mkdir(exist_ok=True)
+            if not dependencies_ok(python,ROOT):
+                raise RuntimeError('内置依赖不完整。请重新解压完整的 Windows 免配环境版，并保留 local 数据目录。')
+            print('内置运行环境已就绪，无需联网安装依赖。',flush=True)
+        elif args.repair:
             from creatorlab.maintenance import database_gate
             from creatorlab.bilibili_import import job_running
             if job_running(ROOT) or job_running(ROOT,'douyin'):raise RuntimeError('请先关闭全部采集窗口，再修复环境')

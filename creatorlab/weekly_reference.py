@@ -103,10 +103,8 @@ def comparison_rows(target, samples, rates=False):
         if value is not None and not math.isfinite(float(value)):
             value = None
         if rates:
-            if not target.get('views') or not target.get('_ratio_allowed', {}).get(key, True):
-                value = None
-            elif value is not None:
-                value /= target['views']
+            from creatorlab.reporting import RATIOS, metric_value
+            value = metric_value(target, next(name for name, field in RATIOS.items() if field==key))
             values = [r[key] / r['views'] for r in samples if r.get(key) is not None and r.get('views')]
         else:
             values = [r[key] for r in samples if r.get(key) is not None]

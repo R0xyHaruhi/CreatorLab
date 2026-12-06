@@ -170,7 +170,7 @@ def upsert_post(db, account_id, title, external_id=None, published_at=None, url=
     title=str(title or '').strip()
     if not title: raise ValueError('作品标题不能为空')
     if len(title)>500: raise ValueError('作品标题过长')
-    if source not in ('manual','csv','douyin_creator_center','bilibili_manual','bilibili_space'): raise ValueError('数据来源不合法')
+    if source not in ('manual','csv','douyin_creator_center','douyin_official_cli','douyin_public_page','bilibili_manual','bilibili_space'): raise ValueError('数据来源不合法')
     if source in ('manual', 'csv', 'bilibili_manual'):
         published_at = validate_publication_date(published_at)
     external_id=str(external_id).strip() if external_id else None
@@ -194,10 +194,18 @@ def upsert_post(db, account_id, title, external_id=None, published_at=None, url=
                                (account_id,external_id)).fetchone() if external_id else None
         if existing:
             pid=existing['id']
-            con.execute('''UPDATE hub_posts SET title=?,published_at=COALESCE(NULLIF(?,''),published_at),
+            if source in ('douyin_official_cli','douyin_public_page'):
+                con.execute('''UPDATE hub_posts SET published_at=COALESCE(published_at,?),
+                    url=COALESCE(NULLIF(url,''),?),
+                    cover_url=CASE WHEN source='douyin_official_cli' THEN COALESCE(?,cover_url)
+                        ELSE COALESCE(NULLIF(cover_url,''),?) END,
+                    source=?,source_ref=?,last_synced=? WHERE id=?''',
+                    (published_at,url,cover_url,cover_url,source,source_ref,now,pid))
+            else:
+                con.execute('''UPDATE hub_posts SET title=?,published_at=COALESCE(NULLIF(?,''),published_at),
               url=COALESCE(NULLIF(?,''),url),cover_url=COALESCE(?,cover_url),
               visibility=COALESCE(?,visibility),source=?,source_ref=?,last_synced=? WHERE id=?''',
-              (title,published_at or '',url or '',cover_url,visibility,source,source_ref,now,pid))
+                  (title,published_at or '',url or '',cover_url,visibility,source,source_ref,now,pid))
         else:
             pid=con.execute('''INSERT INTO hub_posts(account_id,external_id,title,published_at,url,cover_url,visibility,source,source_ref,last_synced)
               VALUES(?,?,?,?,?,?,?,?,?,?)''',
@@ -217,29 +225,39 @@ def upsert_post(db, account_id, title, external_id=None, published_at=None, url=
 
 
 def latest_posts(db,include_references=False):
-    with connect(db) as con:
-        q='''SELECT p.*,a.platform,a.handle,a.display_name as account_name,pr.name as project_name,
-          s.recorded_at as metric_recorded_at,'''+','.join('s.'+x for x in METRIC_FIELDS)+'''
-          FROM hub_posts p JOIN hub_accounts a ON p.account_id=a.id
-          LEFT JOIN hub_projects pr ON p.project_id=pr.id
-          LEFT JOIN hub_snapshots s ON s.id=(SELECT max(id) FROM hub_snapshots WHERE post_id=p.id)
-          WHERE p.demo=0 ORDER BY p.id DESC'''
-        if not include_references:q=q.replace('WHERE p.demo=0','WHERE p.demo=0 AND a.is_self=1')
-        rows = [dict(r) for r in con.execute(q)]
-    from creatorlab.measurements import latest_observed,timestamp
-    actual=latest_observed(db)
+    from creatorlab.maintenance import database_gate
+    from creatorlab.measurements import cumulative_ratio_pairs,latest_observed,RATIO_COUNTS
+    with database_gate(db):
+        with connect(db) as con:
+            q='''SELECT p.*,a.platform,a.handle,a.display_name as account_name,pr.name as project_name,
+              s.recorded_at as metric_recorded_at,'''+','.join('s.'+x for x in METRIC_FIELDS)+'''
+              FROM hub_posts p JOIN hub_accounts a ON p.account_id=a.id
+              LEFT JOIN hub_projects pr ON p.project_id=pr.id
+              LEFT JOIN hub_snapshots s ON s.id=(SELECT max(id) FROM hub_snapshots WHERE post_id=p.id)
+              WHERE p.demo=0 ORDER BY p.id DESC'''
+            if not include_references:q=q.replace('WHERE p.demo=0','WHERE p.demo=0 AND a.is_self=1')
+            rows = [dict(r) for r in con.execute(q)]
+        actual=latest_observed(db)
+        ratio_pairs=cumulative_ratio_pairs(db)
     for r in rows:
         fields=actual.get(r['id'],{})
         for key,point in fields.items():
             r[key]=int(point['value']) if key in COUNT_FIELDS else point['value']
         r['field_observed_at']={k:v['observed_at'] for k,v in fields.items()}
+        r['field_source']={k:v['source'] for k,v in fields.items()}
+        # Older compatible snapshots still supply original values without claiming a source or a fresh time.
+        for key in METRIC_FIELDS:
+            if key not in fields and r.get(key) is not None:r['field_source'][key]='legacy_unknown'
         r['metric_recorded_at']=r['field_observed_at'].get('views')
-        r['_ratio_allowed']={k:bool(k in fields and 'views' in fields and abs((timestamp(fields[k]['observed_at'])-timestamp(fields['views']['observed_at'])).total_seconds())<=7200) for k in ('likes','comments','shares','favorites','coins','danmaku')}
+        r['_ratio_pairs']=ratio_pairs.get(r['id'],{})
+        r['_ratio_allowed']={key:key in r['_ratio_pairs'] for key in RATIO_COUNTS}
     from creatorlab.work_formats import formats
     known_formats=formats(db)
     rows=[dict(r,media_format=known_formats.get(r['id'],'video' if r['platform']=='bilibili' else 'unknown')) for r in rows]
     from creatorlab.image_reading import enrich as enrich_images
     rows=enrich_images(db,rows)
+    from creatorlab.douyin_capture import missing_field_evidence
+    rows=missing_field_evidence(db,rows)
     from creatorlab.bilibili_metadata import metadata_rows
     metadata=metadata_rows(db)
     rows=[dict(r,**metadata.get(r['id'],{})) for r in rows]

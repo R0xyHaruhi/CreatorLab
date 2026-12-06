@@ -99,11 +99,11 @@ def actions(db,root=ROOT,key='dy',repair=False,account_id=None,compact=False):
     if st.button('刷新数据',key=key+'_refresh'):st.rerun()
 
 
-def sidebar_panel(db,root=ROOT,host=None):
-    with (host or st.sidebar).expander('抖音同步',expanded=host is not None):
+def sidebar_panel(db,root=ROOT,host=None,account_id=None):
+    with (host or st.sidebar).expander('抖音网页同步'):
         from creatorlab.hub import accounts
         own=[a for a in accounts(db) if a['platform']=='douyin' and a['is_self']]
-        aid=st.selectbox('本次采集归属',[a['id'] for a in own],format_func=lambda i:next(a['display_name'] for a in own if a['id']==i),key='dy_target_account') if own else None
+        aid=account_id
         if not own:
             st.caption('先添加自己的抖音账号，保存后这里会显示同步入口。')
             return
@@ -121,10 +121,10 @@ def sidebar_panel(db,root=ROOT,host=None):
             if data.get('warning'):st.caption(data['warning'])
 
 
-def review_captures(db,root=ROOT):
+def review_captures(db,root=ROOT,account_id=None):
     from creatorlab.douyin_capture import pending_captures,commit_capture,recover_interrupted
     if not job_running(root,'douyin'):recover_interrupted(db)
-    runs=pending_captures(db)
+    runs=[run for run in pending_captures(db) if account_id is None or run['account_id']==account_id]
     if not runs:return
     st.markdown('### 待核对的抖音采集')
     merged=sum(len(r.get('duplicate_ids',[])) for r in runs)
@@ -132,21 +132,38 @@ def review_captures(db,root=ROOT):
     for run in runs[:5]:
         with st.expander(run['display_name']+' · '+str(run['count'])+'条作品',expanded=run['id']==runs[0]['id']):
             st.write(f'**包含 {run["new_count"]} 条新作品，确认归属后才能出现在作品库。**')
-            st.caption('新作品优先展示。请与采集窗口中的作品及账号核对。')
             st.caption('采集时间：'+run['created_at'])
+            from creatorlab.platforms import COMMON, EXTRAS
+            labels=dict(COMMON+EXTRAS['douyin'])
+            labels.update(image_count='图片总数',avg_image_views='平均浏览图片数')
+            st.caption('本轮实获字段：'+'、'.join(f'{labels[k]} {n} 条' for k,n in run['coverage'].items() if k in labels) if run['coverage'] else '本轮未取得有效指标。')
             if run.get('duplicate_ids'):st.caption(f'同一组作品另有 {len(run["duplicate_ids"])} 次采集，已合并显示；确认一次一并入库，各次观测和原记录保留。')
-            st.caption('请对照采集窗口中的登录账号和以下作品。无法确认归属时请勿入库；账号不会自动按列表顺序猜测。')
-            st.table([{'作品':r['title'],'播放':r.get('views')} for r in run['preview']])
-            if run['owner_key']:st.caption('已捕获一致的作者标识；仍请核对目标账号。')
-            st.caption('核对后按作者标识自动更新；没有作者标识时，仅能自动刷新此前已核对且ID归属唯一的已有作品，新增或归属不明仍需核对。')
+            if run['source'] == 'douyin_official_cli':
+                st.caption('来源：抖音官方 CLI · 自有作品。请核对这些作品是否属于所选本机账号。')
+                st.caption('播放、完播与平均浏览可用网页尝试补采；先前已有有效值保留。')
+                st.table([{'作品':r['title'],'点赞':r.get('likes'),'评论':r.get('comments'),
+                           '收藏':r.get('favorites'),'分享':r.get('shares')} for r in run['preview']])
+            else:
+                st.caption('新作品优先展示。请与采集窗口中的作品及账号核对。')
+                st.table([{'作品':r['title'],'播放':r.get('views')} for r in run['preview']])
+                if run['owner_key']:st.caption('已捕获一致的作者标识；仍请核对目标账号。')
+                st.caption('核对后按作者标识自动更新；没有作者标识时，仅能自动刷新此前已核对且ID归属唯一的已有作品，新增或归属不明仍需核对。')
             checked=st.checkbox('我已核对，这批作品属于 '+run['display_name'],key='capture_check_'+run['id'])
             if st.button('确认归属并入库',disabled=not checked,key='capture_commit_'+run['id'],type='primary'):
                 try:
                     n=commit_capture(db,run['id'],run['account_id'])
+                    if run['source'] == 'douyin_official_cli':
+                        from creatorlab.douyin_official_import import cache_committed_covers
+                        with st.spinner('正在缓存本批作品的原封面…'):
+                            saved,total=cache_committed_covers(db,run['id'])
+                        if saved<total:
+                            from creatorlab.feedback import notify
+                            notify(f'已缓存 {saved}/{total} 张已提供地址的封面。其余可在重新读取并确认入库时补齐。', level='info')
                     status=read_status(root)
                     same_database=not status.get('database') or Path(status['database']).resolve()==Path(db).resolve()
                     if same_database and status.get('run_id') in [run['id'],*run.get('duplicate_ids',[])]:
                         status_write(Path(root)/'local'/'sync_status.json',**{k:v for k,v in status.items() if k not in ('state','info','updated_at')},state='imported',info='已确认归属并入库')
                     from creatorlab.feedback import notify
-                    notify(f'已入库 {n} 条作品，可在作品库查看。');st.rerun()
+                    new=min(n,run['new_count'])
+                    notify(f'已入库 {n} 条作品（新增 {new} 条，更新已有 {n-new} 条），可在作品库查看。');st.rerun()
                 except (ValueError,RuntimeError) as exc:st.error(str(exc))

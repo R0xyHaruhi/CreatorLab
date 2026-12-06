@@ -1,4 +1,4 @@
-CreatorLab 2.6.25 Beta
+CreatorLab 2.6.33 Beta
 
 当前完整安装与使用说明请阅读 README.md。
 升级前关闭工作台并备份整个 local 目录；公开发布包不包含个人数据和登录会话。
