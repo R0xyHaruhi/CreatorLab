@@ -3,11 +3,12 @@ from urllib.parse import urlparse
 from creatorlab.hub import connect
 
 
-def save_format(db,pid,value):
+def save_format(db,pid,value,*,replace=True):
     if value not in ('video','image'):return
     with connect(db) as con:
         con.execute('CREATE TABLE IF NOT EXISTS clab_work_formats(post_id INTEGER PRIMARY KEY REFERENCES hub_posts(id),media_format TEXT NOT NULL)')
-        con.execute('INSERT INTO clab_work_formats VALUES(?,?) ON CONFLICT(post_id) DO UPDATE SET media_format=excluded.media_format',(pid,value))
+        update='DO UPDATE SET media_format=excluded.media_format' if replace else 'DO NOTHING'
+        con.execute(f'INSERT INTO clab_work_formats VALUES(?,?) ON CONFLICT(post_id) {update}',(pid,value))
 
 
 def formats(db):

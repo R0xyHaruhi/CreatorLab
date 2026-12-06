@@ -10,7 +10,7 @@ ACTIVE.update({'navigating','waiting_verification','navigation_needed'})
 LABELS = {'starting':'正在启动','waiting_login':'等待登录、验证或页面加载','collecting':'正在读取作品',
           'recovering':'正在恢复翻页','details':'正在补齐指标','creator':'等待创作中心','covers':'正在缓存封面',
           'review':'待核对归属','imported':'已确认入库','completed':'本轮完成','partial':'部分完成',
-          'empty':'未取得作品','stopped':'已停止','stalled':'翻页暂停','error':'需要处理','interrupted':'任务已中断'}
+          'empty':'来源确认无公开投稿','stopped':'已停止','stalled':'翻页暂停','error':'需要处理','restricted':'B站限制访问，已停止','interrupted':'任务已中断'}
 LABELS.update(navigating='正在自动进入作品管理',waiting_verification='等待用户完成验证',navigation_needed='需要手动进入一次作品管理')
 
 
@@ -31,11 +31,13 @@ def task_status(root, platform, db=None):
 
 
 @st.fragment(run_every='3s')
-def task_center(db, root, platform,show_review=True):
+def task_center(db, root, platform,show_review=True,account_id=None):
     from creatorlab.hub import accounts
     from creatorlab.feedback import notify
     st.subheader('采集任务中心')
     data=task_status(root,platform,db)
+    if account_id is not None and data.get('account_id') not in (None,account_id):
+        data={}
     if not data:
         st.info('当前平台暂无采集任务。在“同步与设置”启动同步后，可在这里查看进度。')
     else:
@@ -67,6 +69,14 @@ def task_center(db, root, platform,show_review=True):
             st.caption(f"源页面可见清单已核对：{audit['count']} 条，页面已显示到底。")
             if audit['external_gap']:st.warning(f"平台标称总数与可见清单相差 {audit['external_gap']} 条，原因未确认。这是待核对的数量差异，不能当作已经采齐。")
         if data.get('warning'):st.warning(data['warning'])
+        if platform=='bilibili' and 'list_responses' in data:
+            st.caption(f"投稿响应 {data['list_responses']} 次 · 已确认页 {data.get('pages',0)} 页 · "
+                       f"来源返回 {data.get('source_rows',0)} 条 · 解析 {data.get('parsed_rows',0)} 条 · "
+                       f"新增 {data.get('new_count',0)} 条 · 复核已有 {data.get('updated_count',0)} 条")
+            if data.get('list_http') is not None:
+                st.caption(f"投稿 HTTP {data['list_http']} · 业务状态 {data.get('list_business_code') if data.get('list_business_code') is not None else '未取得'}")
+            if data.get('list_end_reason')=='access_restricted':
+                st.info('本轮已停止，不会自动重试。请先在普通浏览器检查投稿页是否可以正常加载。')
         if data.get('state')=='waiting_login':st.info('请在采集窗口完成登录或验证码，CLab不会代填。')
         if data.get('state')=='waiting_verification':st.info('请在采集窗口完成验证，完成后自动继续。')
         if data.get('state')=='navigation_needed':st.info('未识别到管理入口。请手动进入一次作品管理；成功后将记住该页面。')
@@ -79,9 +89,11 @@ def task_center(db, root, platform,show_review=True):
             (local/('bilibili_sync_stop' if platform=='bilibili' else 'sync_stop')).touch()
             st.info('已请求停止，等待当前读取结束并保存。')
     if platform=='douyin':
-        from creatorlab.hub import latest_posts,eligible
+        from creatorlab.hub import latest_posts
         from creatorlab.image_reading import readiness
-        images=[r for r in eligible(latest_posts(db)) if r['platform']==platform and r.get('media_format')=='image']
+        images=[r for r in latest_posts(db) if r['platform']==platform and r.get('media_format')=='image'
+                and (account_id is None or r['account_id']==account_id)
+                and r.get('visibility') not in ('private','deleted','unlisted')]
         missing=[r for r in images if readiness(r)['state']!='ready']
         if images:
             st.caption(f'图文阅读数据：{len(images)-len(missing)} / {len(images)}条就绪；不含私密作品。')
@@ -90,7 +102,7 @@ def task_center(db, root, platform,show_review=True):
             with st.expander('查看图文阅读缺项'):
                 st.table([{'作品':r['title'],'缺项说明':readiness(r)['message']} for r in missing])
     own=[a for a in accounts(db) if a['is_self'] and a['platform']==platform]
-    if own:
+    if own and account_id is None:
         ids=[a['id'] for a in own];key='task_account_'+platform
         if st.session_state.get(key) not in (None,*ids):st.session_state.pop(key,None)
         aid=st.selectbox('补采目标账号',ids,format_func=lambda i:next(a['display_name'] for a in own if a['id']==i),key=key)

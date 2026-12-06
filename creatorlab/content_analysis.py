@@ -46,9 +46,9 @@ def frame(rows,tz='Asia/Shanghai'):
         x=dict(r,media_format=r.get('media_format') or 'unknown')
         if x['media_format']=='image':
             for field in ('completion_rate','completion_rate_5s','bounce_rate_2s','avg_view_proportion','avg_view_second'):x[field]=None
-        for name,key in [('like_ratio','likes'),('comment_ratio','comments'),('share_ratio','shares'),('favorite_ratio','favorites'),('coin_ratio','coins'),('danmaku_ratio','danmaku')]:
-            x[name]=None if r.get(key) is None or not r.get('_ratio_allowed',{}).get(key,True) else r[key]/r['views']
         from creatorlab.reporting import metric_value
+        for name in ('like_ratio','comment_ratio','share_ratio','favorite_ratio','coin_ratio','danmaku_ratio'):
+            x[name]=metric_value(r,name)
         for key in ('avg_image_views','image_depth'):x[key]=metric_value(r,key)
         at=pd.to_datetime(r.get('published_at'),utc=True,errors='coerce')
         observed=pd.to_datetime(r.get('metric_recorded_at'),utc=True,errors='coerce')

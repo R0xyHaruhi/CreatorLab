@@ -16,16 +16,16 @@ from creatorlab.sync_browser import status_write
 BV=re.compile(r'BV[0-9A-Za-z]{10}')
 LIST_PATHS={'/x/space/wbi/arc/search','/x/space/arc/search'}
 DETAIL_PATHS={'/x/web-interface/view','/x/web-interface/wbi/view','/x/web-interface/view/detail','/x/web-interface/wbi/view/detail'}
-TERMINAL={'completed','partial','empty','stopped','error'}
+TERMINAL={'completed','partial','empty','stopped','error','restricted'}
+LIST_ACCESS_ERRORS={401,403,412,429}
 
 
 def parse_uid(value):
     value=str(value or '').strip()
     if re.fullmatch(r'[1-9][0-9]{0,19}',value):return value
-    p=urlparse(value)
-    if p.scheme=='https' and p.hostname=='space.bilibili.com' and not p.username and not p.password and not p.port:
-        uid=p.path.strip('/').split('/')[0]
-        if re.fullmatch(r'[1-9][0-9]{0,19}',uid):return uid
+    from creatorlab.bilibili_page import space_path
+    parts=space_path(value)
+    if parts and re.fullmatch(r'[1-9][0-9]{0,19}',parts[0]):return parts[0]
     raise ValueError('请填写数字UID，或 https://space.bilibili.com/UID 形式的空间链接')
 
 
@@ -76,32 +76,44 @@ def normalize(item):
           'likes':count(stat.get('like')),'favorites':count(stat.get('favorite')),'shares':count(stat.get('share')),'coins':count(stat.get('coin')),'danmaku':count(stat.get('danmaku',item.get('video_review')))})
 
 
+def unfiltered_space_query(query,uid):
+    return query.get('mid')==[str(uid)] and query.get('tid',['0'])==['0'] and not query.get('keyword')
+
+
 def parse_response(url,raw,uid):
     """An allowlist plus UID binding excludes recommendations and unrelated uploads."""
     p=urlparse(url)
     if p.scheme!='https' or p.hostname!='api.bilibili.com' or p.path not in LIST_PATHS|DETAIL_PATHS:return None
+    query=parse_qs(p.query)
+    if p.path in LIST_PATHS and not unfiltered_space_query(query,uid):return None
     if not isinstance(raw,str) or len(raw)>5_000_000:return None
     try:obj=json.loads(raw)
     except ValueError:return None
     if not isinstance(obj,dict):return None
-    if obj.get('code')!=0:return {'error':'平台返回错误 '+str(obj.get('code')),'rows':[]}
+    code=obj.get('code')
+    if type(code) is not int:return None
+    if code!=0:return {'error':f'B站返回业务状态 {code}','code':code,'rows':[]}
     data=obj.get('data')
     if not isinstance(data,dict):return None
     if p.path in LIST_PATHS:
-        if parse_qs(p.query).get('mid')!=[str(uid)]:return None
         listing=data.get('list')
         if not isinstance(listing,dict) or not isinstance(listing.get('vlist'),list):return None
-        rows=[]
+        rows=[];owner_rejected=0
         for item in listing['vlist']:
             if not isinstance(item,dict):continue
             owner=item.get('mid')
-            if owner is not None and str(owner)!=str(uid):continue
+            if owner is not None and str(owner)!=str(uid):
+                owner_rejected+=1
+                continue
             row=normalize(item)
             if row:rows.append(row)
         page=data.get('page') if isinstance(data.get('page'),dict) else {}
-        total=count(page.get('count'));pn=count(page.get('pn'));ps=count(page.get('ps'))
+        total=count(page.get('count'));pn=count(page.get('pn')) or count(query.get('pn',[None])[0]);ps=count(page.get('ps'))
         ended=bool(total is not None and pn and ps and pn*ps>=total)
-        return {'rows':rows,'total':total,'ended':ended,'kind':'list'}
+        raw_count=len(listing['vlist'])
+        return {'rows':rows,'total':total,'ended':ended,'kind':'list','page_number':pn,
+                'page_size':ps,'raw_count':raw_count,'owner_rejected':owner_rejected,
+                'invalid_count':raw_count-len(rows)-owner_rejected}
     tags=data.get('Tags',data.get('tags'))
     data=data.get('View',data.get('view',data))
     if not isinstance(data,dict) or not isinstance(data.get('owner'),dict) or str(data['owner'].get('mid'))!=str(uid):return None
@@ -239,26 +251,39 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
     from creatorlab.bilibili_page import space_route,read_detail,read_account,verification_page
     targets=retry_rows(db,uid) if retry_only else []
     rows={r['external_id']:dict(visibility=r.get('visibility'),external_id=r['external_id'],title=r['title'],published_at=r.get('published_at'),url=r['url'],cover_url=r.get('cover_url'),metrics={k:r.get(k) for k in METRIC_FIELDS}) for r in targets}
-    target_ids=set(rows);total=len(targets) if retry_only else None;ended=False;pages=0;last_error=None;details_done=0;verified_uid=None;account_fields=set();creator_saved=False
+    target_ids=set(rows);total=len(targets) if retry_only else None;last_error=None;details_done=0;verified_uid=None;account_fields=set();creator_saved=False
+    with connect(db) as con:
+        existing_ids={r[0] for r in con.execute('''SELECT p.external_id FROM hub_posts p
+            JOIN hub_accounts a ON a.id=p.account_id WHERE a.platform='bilibili' AND a.handle=?''',(uid,))}
+    requested_at=time.monotonic()
+    diagnostics={'list_responses':0,'list_http':None,'list_business_code':None,'list_end_reason':None,
+                 'source_rows':0,'parsed_rows':0,'owner_rejected':0,'invalid_rows':0,'duplicate_rows':0}
+    page_numbers=set();list_ids=set();page_fingerprints=set();page_size=None;inventory_complete=False
+    restriction=None;observed_empty=False;session_state='unknown'
     phase_total=0;phase_started=time.monotonic();seen={};attempted=set();logged=set()
 
     def report(state,info):
+        pages=len(page_numbers) if page_numbers else len(page_fingerprints)
         status_write(status,database=str(Path(db).resolve()),state=state,uid=uid,count=len(rows),total=total,pages=pages,
+             inventory_complete=inventory_complete,auth_state=session_state,page_numbers=sorted(page_numbers),page_size=page_size,
+             new_count=len(seen.keys()-existing_ids),updated_count=len(seen.keys()&existing_ids),
+             elapsed_seconds=round(time.monotonic()-requested_at,1),**diagnostics,
              private_count=sum(r.get('visibility')=='private' for r in rows.values()),
              with_views=sum(r.get('metrics',{}).get('views') is not None for r in rows.values()),
              details=details_done,phase_total=phase_total,radar_ready=sum(complete_row(r,seen) for r in rows.values()),remaining_seconds=estimate(time.monotonic()-phase_started,details_done,phase_total) if state=='details' else None,
              fresh_coverage={k:sum(k in v for v in seen.values()) for k in METRIC_FIELDS},with_cover=count_cached(db,'bilibili',rows.keys()),account_fields=sorted(account_fields),creator_saved=creator_saved,
              coverage={k:sum(r.get('metrics',{}).get(k) is not None for r in rows.values()) for k in ('views','likes','comments','shares','favorites','coins','danmaku')},info=info,warning=last_error)
     def on_response(response):
-        nonlocal total,ended,pages,last_error,verified_uid
+        nonlocal total,last_error,verified_uid,page_size,restriction,observed_empty,session_state
         try:
             parsed=urlparse(response.url)
             from creatorlab.bilibili_account import ACCOUNT_PATHS,parse_account_response,save_observation
-            if parsed.hostname!='api.bilibili.com':return
+            if parsed.scheme!='https' or parsed.hostname!='api.bilibili.com':return
             if parsed.path=='/x/web-interface/nav':
                 try:
                     auth=json.loads(response.text());auth_data=auth.get('data',{})
                     verified_uid=str(auth_data.get('mid')) if auth.get('code')==0 and auth_data.get('isLogin') is True else None
+                    session_state='signed_in' if verified_uid else 'signed_out' if auth_data.get('isLogin') is False else 'unknown'
                 except (ValueError,AttributeError):verified_uid=None
                 return
             if parsed.path in ACCOUNT_PATHS:
@@ -268,16 +293,44 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
                     account_fields.update(metrics)
                 return
             if parsed.path not in LIST_PATHS|DETAIL_PATHS:return
-            result=parse_response(response.url,response.text(),uid) if response.request.resource_type in ('xhr','fetch') else None
+            is_list=parsed.path in LIST_PATHS
+            if is_list:
+                if retry_only or restriction or not unfiltered_space_query(parse_qs(parsed.query),uid):return
+                diagnostics['list_responses']+=1
+                diagnostics['list_http']=response.status
+                if response.status in LIST_ACCESS_ERRORS:
+                    restriction=f'B站拒绝了投稿列表请求（HTTP {response.status}）。请到普通浏览器确认空间能正常加载，完成平台要求的登录或验证后再试。'
+                    return
+                if not 200<=response.status<300:
+                    last_error=f'B站投稿列表请求失败（HTTP {response.status}）。'
+                    return
+            raw=response.text()
+            result=parse_response(response.url,raw,uid) if response.request.resource_type in ('xhr','fetch') else None
             if not result:
                 from creatorlab.collect_health import record_unparsed
-                record_unparsed(db,'bilibili',parsed.path,response.text())
+                record_unparsed(db,'bilibili',parsed.path,raw)
                 last_error='暂未识别该投稿响应结构，正在尝试页面卡片导入。'
                 return
-            if result.get('error'):last_error=result['error'];return
+            if result.get('error'):
+                last_error=result['error']
+                if is_list:
+                    diagnostics['list_business_code']=result['code']
+                    if result['code'] in (-101,-412,-429):
+                        restriction=f'{last_error}。请确认浏览器登录或平台验证状态后再试。'
+                return
             if result['kind']=='list' and not retry_only:
-                pages+=1;ended=result.get('ended',False)
+                diagnostics['list_business_code']=0
+                diagnostics['source_rows']+=result['raw_count']
+                diagnostics['parsed_rows']+=len(result['rows'])
+                diagnostics['owner_rejected']+=result['owner_rejected']
+                diagnostics['invalid_rows']+=result['invalid_count']
+                ids={row['external_id'] for row in result['rows']}
+                diagnostics['duplicate_rows']+=len(result['rows'])-len(ids-list_ids)
+                list_ids.update(ids);page_fingerprints.add(tuple(sorted(ids)))
+                if result['page_number']:page_numbers.add(result['page_number'])
+                if result['page_size']:page_size=result['page_size']
                 if result.get('total') is not None:total=result['total']
+                observed_empty=total==0 and result['raw_count']==0 and result['page_number'] in (None,1)
             for row in result['rows']:
                 if retry_only and row['external_id'] not in target_ids:continue
                 ingest_row(db,uid,row,rows,seen)
@@ -301,10 +354,15 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
             context.route('**/*',lambda route:route.abort() if route.request.resource_type=='media' else route.continue_())
             context.on('response',on_response)
             page=context.pages[0] if context.pages else context.new_page()
-            page.goto('https://space.bilibili.com/'+uid+'/upload/video',wait_until='domcontentloaded',timeout=60000)
+            if not retry_only:
+                page.goto('https://space.bilibili.com/'+uid+'/upload/video',wait_until='domcontentloaded',timeout=60000)
             previous=-1;stagnant=0;steps=0;started=time.monotonic();last_advance=0
             while context.pages and not stop.exists() and not retry_only and time.monotonic()-started<budget:
                 page.wait_for_timeout(900)
+                if restriction:
+                    diagnostics['list_end_reason']='access_restricted'
+                    last_error=restriction
+                    break
                 if verification_page(page):
                     report('waiting_login','列表遇到验证，请在当前采集窗口完成；已保存记录，验证期间暂停翻页。')
                     continue
@@ -323,15 +381,22 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
                         save_observation(db,uid,'account',account_data,'空间页可见账号数据','账号公开统计')
                         account_fields.update(account_data)
                 report('collecting' if rows else 'waiting_login','正在翻页并保存作品。' if rows else '等待作品列表加载。若提示登录或验证，请在浏览器内完成。')
-                if total==0:final='empty';break
-                if (total is not None and len(rows)>=total) or (ended and total is not None and len(rows)>=total):final='completed';break
+                if observed_empty and not rows:
+                    final='empty';inventory_complete=True;diagnostics['list_end_reason']='verified_empty';break
+                expected_pages=math.ceil(total/page_size) if total and page_size else None
+                if total and len(list_ids)>=total and (not expected_pages or len({n for n in page_numbers if 1<=n<=expected_pages})==expected_pages):
+                    final='completed';inventory_complete=True;diagnostics['list_end_reason']='inventory_matched';break
                 if len(rows)>=5000:break
-                if time.monotonic()-last_advance>=3 and rows:
+                if time.monotonic()-last_advance>=3 and rows and space_route(page.url,uid):
                     stagnant=stagnant+1 if len(rows)==previous else 0;previous=len(rows)
                     moved=page.evaluate(NEXT_PAGE);steps+=int(moved);last_advance=time.monotonic()
-                    if steps>=200 or stagnant>=10:break
-            if stop.exists():final='stopped'
-            if creator and final!='stopped':
+                    if steps>=200 or stagnant>=10:
+                        diagnostics['list_end_reason']='pagination_stalled';break
+            if stop.exists():final='stopped';diagnostics['list_end_reason']='user_stopped'
+            elif restriction:final='partial' if rows else 'restricted'
+            elif not retry_only and not inventory_complete and not diagnostics['list_end_reason']:
+                diagnostics['list_end_reason']='browser_closed' if not context.pages else 'budget_exhausted'
+            if creator and final!='stopped' and not restriction:
                 from creatorlab.bilibili_account import OVERVIEW_DOM,capture_creator_overview
                 backend=context.new_page()
                 report('creator','请登录目标UID，打开「数据中心 → 视频数据」。等待最多3分钟。')
@@ -350,7 +415,7 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
                         creator_saved=True;last_error=None;break
                 if not creator_saved:last_error='本次未采到创作中心概览；请确认登录UID和视频数据页，公开作品已保留。'
             # Optional normal video-page visits, explicitly bounded by the UI option.
-            if details and rows and final!='stopped':
+            if details and rows and final!='stopped' and not restriction:
                 detail_page=context.new_page()
                 # Unknown dates need repair first; otherwise newest incomplete works first.
                 candidates=sorted((r for r in rows.values() if r.get('visibility')!='private'),key=lambda r:detail_priority(r,seen))[:details]
@@ -392,7 +457,7 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
                     record_attempt(db,uid,row['external_id'],missing_now,'详情页没有取得这些字段' if missing_now else '')
                     logged.add(row['external_id'])
             from creatorlab.covers import fetch_browser_cover
-            for cover_row in list(rows.values()):
+            for cover_row in list(rows.values()) if not restriction else ():
                 if time.monotonic()-phase_started>budget:final='partial';last_error='本轮预算已用完，可定向补采剩余项。';break
                 if stop.exists():final='stopped';break
                 if context.pages and cover_row.get('cover_url') and not cover_current(db,'bilibili',cover_row['external_id'],cover_row.get('cover_url')):
@@ -411,10 +476,14 @@ def _run(db,root,uid,details=0,creator=False,retry_only=False,budget=300):
         ready=sum(complete_row(r,seen) for r in rows.values())
         messages={'completed':'公开投稿及本轮互动字段已读取；已缓存封面数量请查看完整度。',
           'partial':f'已识别 {len(rows)} 条作品，其中 {ready} 条已取得完整互动字段和发布时间；其余尚不能制作完整画像，可定向补采。',
-          'empty':'空间列表报告公开投稿为0。','stopped':'已停止，之前导入的作品已保存。'}
-        if not rows and final!='empty' and final!='stopped':
-            final='error';messages[final]='没有读到作品。请确认UID、视频投稿页及登录/验证状态后重试。'
-        report(final,messages[final]);return 0
+          'empty':'空间列表明确报告公开投稿为 0。','stopped':'已停止，之前导入的作品已保存。',
+          'restricted':restriction}
+        if restriction and rows:
+            messages['partial']=f'列表访问受限，已保留本轮读取的 {len(rows)} 条作品。'
+        if not rows and final not in ('empty','stopped','restricted'):
+            final='error'
+            messages[final]=last_error or '未取得可导入的投稿，无法确认公开作品数量。请检查目标空间与浏览器页面状态。'
+        report(final,messages[final]);return 1 if final in ('restricted','error') else 0
     except Exception as exc:
         if rows:
             report('partial','页面导入中断，已保存采集到的作品。'+str(exc)[:180])

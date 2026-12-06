@@ -129,6 +129,7 @@ function collectVisibleCards(){
   const nodes=[...document.querySelectorAll('article,li,div')];
   const cards=[];
   for(const node of nodes){
+    if (!node.getClientRects().length || getComputedStyle(node).visibility !== 'visible') continue;
     const text=node.innerText||'';
     if(text.length<35||text.length>1700)continue;
     if(!metricLabels.every(word=>text.includes(word)))continue;
@@ -140,14 +141,18 @@ function collectVisibleCards(){
     if(child)continue;
     const lines=text.split(/\n+/).map(compact).filter(Boolean);
     // Metric text may be "播放\n1.4万" or "播放 1.4万" or "1.4万\n播放".
-    function count(s){const m=compact(s).replace(/,/g,'').match(/^(\d+(?:\.\d+)?)(亿|万|w|W)?$/);if(!m)return null;return Math.round(Number(m[1])*(m[2]==='亿'?1e8:['万','w','W'].includes(m[2])?1e4:1));}
+    function count(s) {
+      const value = compact(s);
+      return /^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?(?:亿|万|w)?$/i.test(value) ? value : null;
+    }
     function metric(word){
       for(let i=0;i<lines.length;i++){
         const line=lines[i];
-        for(const re of [new RegExp(word+'[：: ]*(\\d+(?:\\.\\d+)?(?:亿|万|w)?)'),new RegExp('(\\d+(?:\\.\\d+)?(?:亿|万|w)?)\\s*'+word)]){
+        const number = '([0-9][0-9,]*(?:\\.\\d+)?(?:亿|万|w)?)';
+        for(const re of [new RegExp(word+'(?:量|次数)?[：: ]*'+number+'$', 'i'),new RegExp('^'+number+'\\s*'+word+'(?:量|次数)?$', 'i')]){
           const m=line.match(re);if(m){const n=count(m[1]);if(n!==null)return n;}
         }
-        if(line===word){for(const adjacent of [lines[i+1],lines[i-1]]){const n=count(adjacent);if(n!==null)return n;}}
+        if([word,word+'量',word+'次数'].includes(line)){for(const adjacent of [lines[i+1],lines[i-1]]){const n=count(adjacent);if(n!==null)return n;}}
       }
       return null;
     }
@@ -158,8 +163,8 @@ function collectVisibleCards(){
     if(record.title&&[record.views,record.likes,record.comments,record.shares].some(v=>v!==null))cards.push(record);
   }
   const unique=new Map();
-  cards.forEach(r=>unique.set(r.title+'|'+r.published_at,r));
-  return [...unique.values()].slice(0,100);
+  cards.forEach(r=>unique.set(r.url || JSON.stringify(r),r));
+  return [...unique.values()];
 }
 function renderBatch(){
   $('batchList').replaceChildren();
@@ -173,17 +178,61 @@ function renderBatch(){
   });
 }
 $('batchRead').addEventListener('click',async()=>{
+  $('batchRead').disabled = true;
+  batchRecords = [];
+  $('batchList').replaceChildren();
+  $('batchSummary').textContent = '正在读取当前页面';
   try{
-    const tab=await activeDouyinTab();
+    const tab=await activeCenter();
     const out=await chrome.scripting.executeScript({target:{tabId:tab.id},func:collectVisibleCards});
     batchRecords=out[0]?.result||[];renderBatch();
   }catch(e){$('batchSummary').textContent='读取失败：'+e.message;}
+  finally{$('batchRead').disabled = false;}
 });
+function selectedBatchRows() {
+  return [...$('batchList').querySelectorAll('input:checked')].map(el => batchRecords[Number(el.dataset.index)]);
+}
+
+async function copyBatch(rows) {
+  if (!rows.length) {
+    setStatus('请先读取当前页面并选择要复制的作品');
+    return;
+  }
+  const cell = value => {
+    const text = String(value ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+    return /^[=+\-@]/.test(text) ? "'" + text : text;
+  };
+  const header = ['平台', '作品标题', '发布时间', '作品链接', '累计播放量', '累计点赞', '累计评论', '累计分享'];
+  const table = [header, ...rows.map(row => ['抖音', row.title, row.published_at, row.url, ...fields.map(field => row[field])])];
+  try {
+    await navigator.clipboard.writeText(table.map(row => row.map(cell).join('\t')).join('\r\n'));
+    setStatus(`已复制 ${rows.length} 条作品，可粘贴到 Excel。`, true);
+  } catch (error) {
+    setStatus('复制失败：' + error.message);
+  }
+}
+
+$('batchCopyAll').addEventListener('click', () => copyBatch(batchRecords));
+$('batchCopySelected').addEventListener('click', () => copyBatch(selectedBatchRows()));
+
 $('batchSend').addEventListener('click',async()=>{
   const token=$('token').value.trim();
   if(!token){setStatus('请在下方填写 CreatorLab 本地连接密钥');return;}
-  const rows=[...$('batchList').querySelectorAll('input:checked')].map(el=>batchRecords[Number(el.dataset.index)]);
-  if(!rows.length){setStatus('请先读取并勾选需要导入的作品');return;}
+  const selected = selectedBatchRows();
+  if(!selected.length){setStatus('请先读取并勾选需要导入的作品');return;}
+  const rows = selected.map(row => {
+    const videoId = row.url.match(/\/video\/(\d{8,30})(?:[/?#]|$)/)?.[1];
+    const payload = {...row, video_id: videoId};
+    for (const field of fields) {
+      const value = row[field]?.replace(/,/g, '');
+      payload[field] = /^\d+$/.test(value ?? '') ? value : null;
+    }
+    return payload;
+  });
+  if (rows.some(row => fields.every(field => row[field] === null))) {
+    setStatus('勾选项中有作品缺少精确指标。可复制到 Excel，或取消勾选后保存其他作品。');
+    return;
+  }
   try{
     const res=await fetch('http://127.0.0.1:8765/import-batch',{method:'POST',headers:{'Content-Type':'application/json','X-CreatorLab-Token':token},body:JSON.stringify({rows})});
     const data=await res.json();if(!res.ok)throw Error(data.error||'保存失败');

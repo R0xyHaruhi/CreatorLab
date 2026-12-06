@@ -4,7 +4,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from creatorlab.feedback import scoped_selectbox
-from creatorlab.reporting import comparison_table, positions, metric_value, safe_csv
+from creatorlab.reporting import comparison_table, positions, metric_value, metric_evidence, safe_csv
 from creatorlab.hub import quality, eligible, fmt_count, fmt_rate, fmt_seconds
 from creatorlab.appearance import chart
 
@@ -27,13 +27,22 @@ def overall(rows,key='overall'):
         if items:
             st.markdown('#### '+heading)
             st.table(pd.DataFrame([{'指标':r['label'],**{chr(65+i)+' · '+row['title']:formatted(r['values'][i],unit) for i,row in enumerate(rows)}} for r in items]))
-    if any((r.get('views') or 0)<1000 for r in rows):st.info('部分作品播放不足1,000：互动比例可能不稳定，请同时查看实际数量与分母。')
-    st.caption('— 表示缺失、分母为0、图文不适用，或分子与播放的观测时间无法配对。零播放不能直接推断为私密。')
+    if any(r.get('views') is not None and r['views']<1000 for r in rows):st.info('部分作品播放不足1,000：互动比例可能不稳定，请同时查看实际数量与分母。')
+    st.caption('— 表示缺失、分母为0、图文不适用，或没有同源且时间相近的分子和分母。零播放不能直接推断为私密。')
     st.table(pd.DataFrame([{'标识':chr(65+i),'作品':r['title'],'账号':r.get('account_name',''),
-              '播放分母':fmt_count(r.get('views')),'来源':r.get('source','未知'),
+              '播放分母':fmt_count(r.get('views')),'来源':metric_evidence(r,'views').get('source') or '未知',
               '播放观测时间':r.get('field_observed_at',{}).get('views') or r.get('metric_recorded_at') or '未知',
               '发布时间':publication_label(r.get('published_at'),show_time=True)} for i,r in enumerate(rows)]))
-    st.download_button('导出完整对比 CSV',safe_csv([{'指标':r['label'],'单位':r['unit'],**{chr(65+i):v for i,v in enumerate(r['values'])}} for r in data]),'clab_overall.csv','text/csv',key=key+'_csv')
+    records=[]
+    for item in data:
+        record={'指标':item['label'],'单位':item['unit']}
+        for index,row in enumerate(rows):
+            letter=chr(65+index)
+            record[letter]=item['values'][index]
+            for name,value in metric_evidence(row,item['metric']).items():
+                record[f'{letter}_{name}']=value
+        records.append(record)
+    st.download_button('导出完整对比 CSV',safe_csv(records),'clab_overall.csv','text/csv',key=key+'_csv')
 
 
 def report(rows,db,demo=False):
@@ -67,9 +76,13 @@ def report(rows,db,demo=False):
     with st.expander('完整指标与导出'):
         overall([row],key='report')
     with st.expander('逐字段数据时间与缺项',expanded=False):
-        st.table([{'指标':item['label'],'值':formatted(item['values'][0],item['unit']),
-                   '实际观测时间':row.get('field_observed_at',{}).get(item['metric'],'比例见对应原始字段' if '_ratio' in item['metric'] else '未知')}
-                  for item in comparison_table([row])])
+        fields=[]
+        for item in comparison_table([row]):
+            evidence=metric_evidence(row,item['metric'])
+            fields.append({'指标':item['label'],'值':formatted(item['values'][0],item['unit']),
+                           '来源':evidence.get('source') or '—','观测或核查时间':evidence.get('time') or '—',
+                           '说明':evidence.get('note') or ''})
+        st.table(fields)
     if private:return
     if not demo and row.get('media_format')!='image' and st.button('检查这条视频的可疑片段',key='report_video_check'):
         st.session_state['_open_video_check']={'post_id':row['id'],'account_id':row['account_id']};st.rerun()

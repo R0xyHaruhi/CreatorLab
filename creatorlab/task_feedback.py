@@ -41,6 +41,9 @@ def summarize(db,platform,account_id=None,status=None):
         else:action='可以继续浏览已有作品；本轮完成后会自动刷新这里。';tone='info'
     elif new:
         title='新作品已读到，还差归属确认';action='在下方核对账号并点击“确认归属并入库”，不用重新扫描。';tone='warning'
+    elif state=='restricted' or data.get('list_end_reason')=='access_restricted':
+        title='B站限制访问，已停止读取投稿';tone='warning'
+        action='在普通浏览器确认空间可打开，完成平台要求的登录或验证后再重试。已有作品保留。'
     elif state in ('error','interrupted','stalled'):
         title='本轮更新未完成，已有数据保留';action='展开“任务详情与缺项补采”查看原因，处理后再同步。';tone='warning'
     elif state=='stopped':
@@ -64,9 +67,9 @@ def local_time(value):
 
 
 @st.fragment(run_every='3s')
-def panel(db,root,platform):
+def panel(db,root,platform,account_id=None):
     from creatorlab.task_ui import task_status
-    aid=st.session_state.get('dy_target_account') if platform=='douyin' else None
+    aid=account_id if platform=='douyin' else None
     if platform=='bilibili':
         uid=st.session_state.get('bili_import_uid')
         try:

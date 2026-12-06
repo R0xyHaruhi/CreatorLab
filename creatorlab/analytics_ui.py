@@ -4,7 +4,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from creatorlab.hub import fmt_count,fmt_rate,fmt_seconds,snapshots
+from creatorlab.hub import fmt_count,fmt_rate,fmt_seconds
 from creatorlab.insights import COUNTS,RATES,LABELS,describe,completeness,leaderboard,actions,rate_for,match_candidates
 
 PLATFORM={'douyin':'抖音','bilibili':'B站'}
@@ -91,11 +91,12 @@ def render(rows, db, accounts_list):
                 _chart(px.line(weekly,x='周',y='累计播放',color='平台',markers=True,title='每周发布作品的当前累计播放中位数'),'weekly_perf')
                 st.caption('上图不是每周获得的播放量，而是该周发布作品截至最后同步时的累计播放；较新作品曝光时间更短。')
         history=[]
+        from creatorlab.measurements import view_history
         for r in scope[:400]:
-            rec=[x for x in snapshots(db,r['id']) if x.get('views') is not None]
-            if len(rec)>1:
+            rec=view_history(db,r['id'])
+            if len({item['observed_at'] for item in rec})>1:
                 for h in rec:
-                    history.append({'时间':h['recorded_at'],'累计播放':h['views'],'作品':_axis_label(r),'作品ID':r['id']})
+                    history.append({'时间':h['observed_at'],'累计播放':h['value'],'作品':_axis_label(r),'作品ID':r['id']})
         if history:
             st.markdown('#### 真实历史快照')
             options={r['id']:_axis_label(r) for r in scope if any(x['作品ID']==r['id'] for x in history)}
@@ -108,7 +109,7 @@ def render(rows, db, accounts_list):
         st.markdown('#### 观众在哪里流失？')
         platforms={r['platform'] for r in scope}
         if len(platforms)>1:st.warning('不同平台的留存定义可能不同。这里仅展示抖音留存指标；请在上方选择具体账号查看完整同平台比较。')
-        retention_scope=[r for r in scope if r['platform']=='douyin'] if len(platforms)>1 else scope
+        retention_scope=[r for r in scope if r['platform']=='douyin' and r.get('media_format')!='image']
         retention=[('bounce_rate_2s','2秒跳出率'),('completion_rate_5s','5秒留存指标'),('completion_rate','完播率'),('avg_view_proportion','平均观看比例')]
         vals=[{'指标':label,'中位数':describe(retention_scope,key)['median']*100,'样本':describe(retention_scope,key)['n']} for key,label in retention if describe(retention_scope,key)['n']]
         if vals:

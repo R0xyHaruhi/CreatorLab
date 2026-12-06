@@ -16,7 +16,9 @@ def test_public_check_has_no_private_paths_and_current_docs_are_consistent():
 
 @pytest.mark.parametrize('path',['local/creatorlab.db','artifacts/qa/example.py','docs/private/HANDOFF.md',
     '.venv/lib/example.py','.env','.streamlit/secrets.toml','creatorlab/debug.log',
-    'assets/private.sqlite3','data/personal.csv','creatorlab/Local State','creatorlab/Cookies'])
+    'assets/private.sqlite3','data/personal.csv','creatorlab/Local State','creatorlab/Cookies',
+    'creatorlab/.env.production','assets/browser_profile/Preferences','assets/test_browser_profiles/Preferences',
+    'docs/storage_state.json','tools/token.json','assets/signing.p12','docs/credentials.json'])
 def test_private_runtime_files_are_never_release_candidates(path):
     assert not allowed(path)
 

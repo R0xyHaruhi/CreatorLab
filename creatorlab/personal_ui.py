@@ -36,6 +36,25 @@ def scope(rows,key):
     return rows
 
 
+def raw_without_plays(rows):
+    """Keep known observations visible when a traffic ranking cannot be computed."""
+    ids=[row['id'] for row in rows]
+    chosen=scoped_selectbox('查看原始作品数据',ids,key='hero_unscored',
+                            format_func=lambda pid:dated_label(next(r for r in rows if r['id']==pid)))
+    row=next(r for r in rows if r['id']==chosen)
+    from creatorlab.platforms import COMMON
+    st.info('这组作品还缺少可用于战力比较的播放观测。下方显示已有数据，暂不据此判断表现。')
+    st.table([{'指标':label,'数值':display(row.get(metric),metric),
+               '缺项说明':row.get('field_missing',{}).get(metric,{}).get('reason','')}
+              for metric,label in COMMON])
+    if row.get('media_format')=='image':
+        from creatorlab.image_reading import readiness
+        st.caption(readiness(row)['message'])
+    if row.get('platform')=='douyin' and st.button('前往网页补采',key='hero_unscored_sync'):
+        from creatorlab.workspace import route,SETTINGS
+        route(SETTINGS,settings_view='同步与进度',capture_official_account=row['account_id'])
+
+
 def hero(rows,db=None,platform=None,compact=False):
     from creatorlab.challenge_ui import intro,result_panel,share
     if compact:
@@ -87,7 +106,11 @@ def hero(rows,db=None,platform=None,compact=False):
     comparison_scope=scope_control.radio('自己的作品参照范围',['全部作品','同赛道'],horizontal=True,key='hero_own_scope')
     own_scope='track' if comparison_scope=='同赛道' else 'all'
     df=frame(rows)
-    if df.empty:st.info('先导入作品的播放与互动数据，战力卡会在这里出现。');return
+    if df.empty:raw_without_plays(rows);return
+    unscored=[row for row in rows if row.get('views') is None]
+    if unscored:
+        with st.expander(f'查看缺少播放数据的 {len(unscored)} 条作品'):
+            raw_without_plays(unscored)
     from creatorlab.workspace_overview import headline,distribution,lower_panels
     from creatorlab.battlecard import history_profiles
     media=media_control.radio('参照作品类型',['全部类型','仅视频','仅图文'],horizontal=True,key='hero_media_scope')
@@ -130,6 +153,8 @@ def hero(rows,db=None,platform=None,compact=False):
         from creatorlab.reporting import metric_value
         total=metric_value(row,'image_count');average=metric_value(row,'avg_image_views');depth=metric_value(row,'image_depth')
         st.caption('图片总数：'+('待采集' if total is None else f'{total:g}张')+' · 平均浏览：'+('待采集' if average is None else f'{average:g}张')+' · 阅读深度指数：'+('待采集' if depth is None else f'{depth:.1%}'))
+        if isinstance(pair:=row.get('_image_depth_pair'),dict) and pair['count']!=total:
+            st.caption(f"阅读深度按与平均浏览相配的 {pair['count']:g} 张记录计算。")
         from creatorlab.engagement import axis_value
         from creatorlab.image_reading import readiness,save
         readiness_state=readiness(row)
@@ -149,7 +174,7 @@ def hero(rows,db=None,platform=None,compact=False):
                         if st.button('保存已核对的图片总数',key='image_count_save_'+str(chosen),disabled=not checked):
                             save(challenge_db,chosen,{'image_count':confirmed});st.rerun()
     elif any(s['metric']=='completion_rate' and s.get('status')=='missing' for s in model['scores']):
-        st.info('这条视频尚无有效完播率观测。平台后台也显示—时属于来源未提供；后台有数值时才需要补采，缺失不记0分。')
+        st.info('这条视频缺少完播率，目前可查看已有播放与互动。可到同步与设置用网页补采；创作者中心也未提供时保留空白。')
     if not compact:st.caption('参照范围：'+model['own_scope_label']+' · 同账号、同平台，非全站或内容质量评级。')
     from creatorlab.own_scope import references
     reference_count=len(references(rows,row,own_scope))

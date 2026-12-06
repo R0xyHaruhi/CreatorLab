@@ -2,7 +2,23 @@
 import io
 import re
 from PIL import Image, UnidentifiedImageError
+from urllib.parse import urlparse, urljoin
 from creatorlab.hub import connect, valid_cover, utcnow
+
+
+IMAGE_DOMAINS = {'bilibili': ('hdslb.com',),
+                 'douyin': ('douyinpic.com', 'byteimg.com', 'ibytedtos.com', 'pstatp.com')}
+
+
+def platform_cover_url(platform, url):
+    """Allow only credential-free HTTPS URLs on known platform image hosts."""
+    if not isinstance(url,str) or len(url)>2048:return False
+    try:
+        p=urlparse(url)
+        return p.scheme=='https' and not p.username and not p.password and p.port is None and any(
+            p.hostname==domain or (p.hostname or '').endswith('.'+domain)
+            for domain in IMAGE_DOMAINS.get(platform,()))
+    except ValueError:return False
 
 
 def extract_cover(item):
@@ -24,7 +40,7 @@ def init_covers(db):
         if 'origin_url' not in cols:con.execute('ALTER TABLE hub_covers ADD COLUMN origin_url TEXT')
 
 
-def save_cover(db,platform,external_id,data,source,origin_url=None):
+def save_cover(db,platform,external_id,data,source,origin_url=None,*,replace=True):
     if platform not in ('douyin','bilibili') or not external_id: raise ValueError('封面缺少作品标识')
     if len(data)>5_000_000: raise ValueError('封面不能超过 5MB')
     try:
@@ -35,7 +51,8 @@ def save_cover(db,platform,external_id,data,source,origin_url=None):
         raise ValueError('封面图片无效') from exc
     init_covers(db)
     with connect(db) as con:
-        con.execute('INSERT OR REPLACE INTO hub_covers(platform,external_id,image,source,captured_at,origin_url) VALUES(?,?,?,?,?,?)',
+        operation='REPLACE' if replace else 'IGNORE'
+        con.execute(f'INSERT OR {operation} INTO hub_covers(platform,external_id,image,source,captured_at,origin_url) VALUES(?,?,?,?,?,?)',
                     (platform,str(external_id),out.getvalue(),str(source)[:2048],utcnow(),origin_url))
 
 
@@ -90,19 +107,15 @@ def capture_visible(page, db):
 
 
 def fetch_browser_cover(context,db,platform,external_id,url,*,deadline=None):
-    """Fetch image bytes through the browser request client, without opening tabs.
+    """Fetch image bytes through a browser or standalone request context.
 
     Redirects are followed manually so every hop stays on the platform image CDN.
     A failed request leaves the existing cover intact; no visible-page fallback.
     """
-    from urllib.parse import urlparse, urljoin
-    domains={'bilibili':('hdslb.com',),'douyin':('douyinpic.com','byteimg.com','ibytedtos.com','pstatp.com')}
-    def allowed(value):
-        try:
-            p=urlparse(value)
-            return p.scheme=='https' and not p.username and not p.password and not p.port and any(p.hostname==d or (p.hostname or '').endswith('.'+d) for d in domains.get(platform,()))
-        except (TypeError,ValueError):return False
-    if not isinstance(url,str) or not allowed(url):return False
+    request=getattr(context,'request',None)
+    standalone=request is None
+    if standalone:request=context
+    if not platform_cover_url(platform,url):return False
     if cover_current(db,platform,external_id,url):return True
     current=url
     for _ in range(4):
@@ -111,10 +124,10 @@ def fetch_browser_cover(context,db,platform,external_id,url,*,deadline=None):
             import time
             remaining=8000 if deadline is None else min(8000,int((deadline-time.monotonic())*1000))
             if remaining<=0:return False
-            response=context.request.get(current,timeout=remaining,max_redirects=0,headers={'Referer':'https://www.bilibili.com/' if platform=='bilibili' else 'https://creator.douyin.com/'})
+            response=request.get(current,timeout=remaining,max_redirects=0,headers={'Referer':'https://www.bilibili.com/' if platform=='bilibili' else 'https://creator.douyin.com/'})
             if response.status in (301,302,303,307,308):
                 target=urljoin(current,response.headers.get('location',''))
-                if not response.headers.get('location') or not allowed(target):return False
+                if not response.headers.get('location') or not platform_cover_url(platform,target):return False
                 current=target
                 continue
             if response.status!=200:return False
@@ -123,7 +136,8 @@ def fetch_browser_cover(context,db,platform,external_id,url,*,deadline=None):
             if int(headers.get('content-length','0'))>5_000_000:return False
             data=response.body()
             if len(data)>5_000_000:return False
-            save_cover(db,platform,external_id,data,'browser_request_platform_cover',origin_url=url)
+            source='douyin_official_cli' if standalone else 'browser_request_platform_cover'
+            save_cover(db,platform,external_id,data,source,origin_url=url,replace=not standalone)
             return True
         except Exception:return False
         finally:

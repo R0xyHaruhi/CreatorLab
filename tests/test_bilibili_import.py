@@ -21,6 +21,7 @@ def item(bv=BV,views=100):
 def test_uid_validation():
     assert parse_uid('123')=='123'
     assert parse_uid('https://space.bilibili.com/123/upload/video?x=y')=='123'
+    assert parse_uid('https://space.bilibili.com/zh-Hans/123/upload/video')=='123'
     for bad in ['0','abc','https://space.bilibili.com.evil/123','https://x@space.bilibili.com/123','http://space.bilibili.com/123']:
         with pytest.raises(ValueError):parse_uid(bad)
 
@@ -36,6 +37,7 @@ def test_exact_metrics_identity_and_paging():
     assert parse_response(URL,listing([item()],total=3,pn=2),'123')['ended']
     assert parse_response(URL,listing([item()]),'456') is None
     assert parse_response(URL,listing([dict(item(),mid=456)]),'123')['rows']==[]
+    assert parse_response(URL+'&tid=27',listing([item()]),'123') is None
     assert parse_response(URL.replace('api.bilibili.com','evil.example'),listing([item()]),'123') is None
     assert normalize(dict(item(),play='1.2万'))['metrics']['views'] is None
     assert normalize(dict(item(),bvid='av123')) is None
@@ -74,15 +76,17 @@ def test_job_lock_released_after_error(tmp_path):
     assert not job_running(tmp_path)
 
 
-def test_runner_two_pages_to_database_without_real_browser(tmp_path,monkeypatch):
+@pytest.mark.parametrize('restricted_page',[0,1,2])
+def test_runner_two_pages_or_preserves_rows_on_412(tmp_path,monkeypatch,restricted_page):
     class Page:
         url='https://space.bilibili.com/123/upload/video'
         advanced=False
         sent=False
-        def goto(self,*args,**kwargs):ctx.handler(response(listing([item()],total=3)))
+        def goto(self,*args,**kwargs):
+            ctx.handler(response(listing([item()],total=3),412 if restricted_page==1 else 200))
         def wait_for_timeout(self,ms):
             if self.advanced and not self.sent:
-                self.sent=True;ctx.handler(response(listing([item(OTHER)],total=2,pn=2)))
+                self.sent=True;ctx.handler(response(listing([item(),item(OTHER)],total=2,pn=2),412 if restricted_page==2 else 200))
         def evaluate(self,code):
             if 'rows=new Map' in code:return []
             self.advanced=True;return True
@@ -95,18 +99,38 @@ def test_runner_two_pages_to_database_without_real_browser(tmp_path,monkeypatch)
         def add_init_script(self,*args):pass
         def close(self):self.pages=[]
     ctx=Context()
-    def response(raw):return SimpleNamespace(url=URL,text=lambda:raw,request=SimpleNamespace(resource_type='xhr'))
+    def response(raw,http):
+        def payload():
+            assert http==200
+            return raw
+        return SimpleNamespace(url=URL,status=http,text=payload,request=SimpleNamespace(resource_type='xhr'))
     class Manager:
         def __enter__(self):return SimpleNamespace(chromium=SimpleNamespace(launch_persistent_context=lambda *args,**kwargs:ctx))
         def __exit__(self,*args):pass
     monkeypatch.setitem(sys.modules,'playwright.sync_api',SimpleNamespace(sync_playwright=Manager))
     db=tmp_path/'d.db'
-    assert run(db,tmp_path,'123')==0
-    assert len(latest_posts(db))==2
+    assert run(db,tmp_path,'123')==int(restricted_page==1)
+    expected={0:2,1:0,2:1}[restricted_page]
+    assert len(latest_posts(db))==expected
     status=json.loads((tmp_path/'local'/'bilibili_sync_status.json').read_text(encoding='utf-8'))
-    assert status['state']=='partial' and status['count']==2 and status['with_views']==2
+    assert status['state']==('restricted' if restricted_page==1 else 'partial')
+    assert status['count']==expected and status['with_views']==expected
+    assert status['new_count']==expected and status['pages']==expected
+    if restricted_page:
+        assert status['list_http']==412 and status['list_end_reason']=='access_restricted'
+        assert not status['inventory_complete']
+    else:
+        assert status['inventory_complete']
+        assert status['source_rows']==3 and status['duplicate_rows']==1
     assert status['radar_ready']==0  # a complete listing is not complete metric collection
     assert not job_running(tmp_path)
+
+
+def test_localized_space_route_cannot_match_other_accounts_or_series():
+    from creatorlab.bilibili_page import space_route
+    assert space_route('https://space.bilibili.com/zh-Hans/123/upload/video','123')
+    assert not space_route('https://space.bilibili.com/zh-Hans/456/upload/video','123')
+    assert not space_route('https://space.bilibili.com/zh-Hans/123/lists/456','123')
 
 
 def test_import_button_validates_then_launches_only_on_click(tmp_path,monkeypatch):

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CreatorLab 抖音数据同步助手",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "经用户主动同意，观察当前抖音创作者中心已接收到的作品列表响应，跨页累计并导入本机。",
   "permissions": [
     "activeTab",

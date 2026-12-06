@@ -14,10 +14,9 @@ def valid(rows, metric):
     return [r for r in rows if r.get(metric) is not None and not isinstance(r.get(metric),bool)]
 
 def rate_for(row, metric):
-    views=row.get('views')
-    count=row.get(metric)
-    if not views or count is None or views < 0 or count < 0: return None
-    return count / views
+    from creatorlab.reporting import RATIOS,metric_value
+    key=next((name for name,count in RATIOS.items() if count==metric),None)
+    return metric_value(row,key) if key and (row.get(metric) or 0)>=0 else None
 
 def describe(rows, metric):
     vals=[float(r[metric]) for r in valid(rows, metric)]
@@ -68,7 +67,8 @@ def actions(rows, platform='all'):
           'evidence':f'有效播放记录 {d["n"]} 条；中位数 {d["median"]:,.0f}；Q1 {d["q1"]:,.0f}；Q3 {d["q3"]:,.0f}'})
     elif d['n']:
         results.append({'level':'info','title':'播放样本暂时偏少',
-         'detail':'当前可以查看作品明细，但暂时不判断内容模式；建议积累至少 8 条有播放量的作品。',
+         'detail':('先尝试补采已入库作品的播放量；累计8条有效记录后再判断内容模式。'
+                   if d['n']<count else '已有记录可用于逐条复盘，累计8条有效记录后再判断内容模式。'),
          'evidence':f'播放量有效记录 {d["n"]} 条'})
     if platform in ('douyin','all'):
         retention=[r for r in rows if r.get('platform')=='douyin' and r.get('bounce_rate_2s') is not None]

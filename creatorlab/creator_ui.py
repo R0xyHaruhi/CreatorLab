@@ -6,7 +6,8 @@ import plotly.express as px
 import streamlit as st
 from creatorlab.feedback import scoped_selectbox
 from creatorlab.appearance import chart
-from creatorlab.hub import quality, eligible, sort_posts, fmt_count, fmt_rate, fmt_seconds, valid_cover, snapshots
+from creatorlab.hub import quality, eligible, sort_posts, fmt_count, fmt_rate, fmt_seconds, valid_cover, snapshots, RATE_FIELDS
+from creatorlab.reporting import metric_value
 
 PLATFORM={'douyin':'抖音','bilibili':'B站'}
 
@@ -17,7 +18,7 @@ def cover(row,width=100,quiet=False):
     from creatorlab.covers import cached_cover
     data = cached_cover(row.get('_db'), row.get('platform'), row.get('external_id'))
     if data:
-        st.image(data, width=width)
+        st.image(data, width=width, alt='作品原封面')
         return
     url=row.get('cover_url')
     # Platform images may reject a third-party referrer; don't display a broken remote image.
@@ -139,6 +140,10 @@ def library(rows,db,compact=False):
             chosen=by_id[detail_id]
             with st.expander('作品详情',expanded=False):
                 cover(chosen,160)
+                if str(chosen.get('url') or '').startswith('https://'):
+                    st.link_button('打开原作品',chosen['url'])
+                if chosen.get('media_format')=='image' and chosen.get('image_count'):
+                    st.caption(f"图文 · {int(chosen['image_count'])} 张图片")
                 from creatorlab.hub import update_publication_date
                 with st.form(f'publication_{detail_id}'):
                     published = st.text_input('发布时间（选填）', value=chosen.get('published_at') or '',
@@ -165,8 +170,8 @@ def library(rows,db,compact=False):
                     except ValueError as exc: st.error(str(exc))
                 from creatorlab.platforms import COMMON,EXTRAS
                 for k,name in COMMON+EXTRAS[chosen['platform']]:
-                    val=chosen.get(k)
-                    st.write(f'{name}：'+(fmt_rate(val) if k in ('completion_rate','completion_rate_5s','bounce_rate_2s') else fmt_seconds(val) if k=='avg_view_second' else fmt_count(val)))
+                    val=metric_value(chosen,k)
+                    st.write(f'{name}：'+(fmt_rate(val) if k in RATE_FIELDS else fmt_seconds(val) if k=='avg_view_second' else fmt_count(val)))
                 st.caption(f"来源：{chosen['source']} · 最近同步：{chosen.get('metric_recorded_at') or '未知'}")
                 from creatorlab.measurements import view_history
                 history=view_history(db,chosen['id'])

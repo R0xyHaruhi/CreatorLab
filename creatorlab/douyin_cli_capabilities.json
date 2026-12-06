@@ -1,0 +1,64 @@
+{
+  "provider": "douyin_official",
+  "platform": "douyin",
+  "cli_version": "1.0.12",
+  "verified_on": "2026-12-04",
+  "state_definition": "VERIFIED_UNAVAILABLE applies to this CLI build only; DOCUMENTED_ONLY indicates untested authenticated data access.",
+  "capabilities": {
+    "authorization_status": {
+      "state": "VERIFIED_AVAILABLE",
+      "command": "auth status",
+      "scope": "local",
+      "fields": ["logged_in", "credential_status", "reauthorization_required"]
+    },
+    "authorization_begin": {
+      "state": "VERIFIED_AVAILABLE",
+      "command": "auth login --begin",
+      "scope": "local",
+      "evidence": "Windows CLI issued a pending QR login"
+    },
+    "authorization_complete": {
+      "state": "VERIFIED_AVAILABLE",
+      "command": "auth login --complete",
+      "scope": "local"
+    },
+    "authorization_refresh_and_logout": {
+      "state": "DOCUMENTED_ONLY"
+    },
+    "own_works": {
+      "state": "VERIFIED_AVAILABLE",
+      "command": "video list",
+      "scope": "own",
+      "oauth_scope": "user.video.list.info",
+      "pagination": {"cursor_field": "Cursor", "next_option": "--max-time", "time_unit": "ms", "maximum_count": 30},
+      "anonymous_access": "VERIFIED_RESTRICTED",
+      "verified_response_fields": ["id", "title", "description", "create_time", "cover", "images", "share_path", "likes", "comments", "favorites", "shares"],
+      "derived_metadata": ["content_type_from_share_path_or_image_list", "image_count_from_image_list"],
+      "unconfirmed_fields": ["duration", "views", "impressions", "completion_rate", "average_watch_duration", "follower_gain", "traffic_sources", "audience", "search_traffic", "tags"]
+    },
+    "work_text": {
+      "state": "DOCUMENTED_ONLY",
+      "command": "video text",
+      "alias": "video parse",
+      "scope": "allowed_item_id",
+      "oauth_scope": "user.video.engagement.records",
+      "fields": ["high_quality_text"]
+    },
+    "own_favorites": {
+      "state": "DOCUMENTED_ONLY",
+      "command": "user favorites",
+      "scope": "own",
+      "oauth_scope": "user.video.engagement.records",
+      "anonymous_access": "VERIFIED_RESTRICTED",
+      "pagination": {"time_unit": "us", "maximum_count": 30}
+    },
+    "account_profile_and_statistics": {"state": "VERIFIED_UNAVAILABLE", "scope": "own"},
+    "public_accounts_and_work_inventory": {"state": "VERIFIED_UNAVAILABLE", "scope": "third_party"},
+    "content_and_account_search": {"state": "VERIFIED_UNAVAILABLE"},
+    "comment_reads": {"state": "VERIFIED_UNAVAILABLE"},
+    "platform_writes": {"state": "VERIFIED_UNAVAILABLE", "enabled_in_clab": false},
+    "multiple_accounts": {"state": "UNKNOWN"},
+    "rate_limits": {"state": "UNKNOWN"},
+    "storage_export_commercial_and_redistribution": {"state": "UNKNOWN"}
+  }
+}

@@ -1,10 +1,37 @@
 .venv/
+.venv-release/
 .venv-old-*/
 *.access.lock
 __pycache__/
 .pytest_cache/
 *.py[cod]
 .env
+.env.*
+!.env.example
+credentials.json
+cookies.json
+token.json
+tokens.json
+storage_state.json
+storage-state.json
+*.pem
+*.key
+*.pfx
+*.p12
+Cookies
+Cookies-journal
+Login Data
+Login Data-journal
+Local State
+browser_profile/
+browser_profiles/
+*_browser_profile/
+*_browser_profiles/
+.playwright/
+.ms-playwright/
+.cache/
+.mypy_cache/
+.ruff_cache/
 .streamlit/secrets.toml
 *.db
 *.db-journal

@@ -61,12 +61,17 @@ def takeaway(model):
         'reach_like_gap':('播放不错，点赞还没跟上','这条播放较高，但每次播放带来的点赞偏少。','保留题材，只把开头的结果或亮点往前放。'),
         'low_conversion':('点赞转化偏低','这条每次播放带来的点赞，比你平时偏少。','只调整开头，让观众更早看到这条内容的看点。'),
         'at_or_above':('点赞表现跟得上','这条点赞比例达到或高于你平时的水平。','保留这次的题材或表达方式，再做一条相近作品验证。'),
-        'small':('播放还少，先别下结论','目前看到的人还不多，点赞比例容易波动。','先积累更多播放，再决定要不要调整内容方向。'),
+        'small':('播放样本小，比例波动较大','目前看到的人还不多，点赞比例容易波动。','可以先回看封面和开头，记录一个具体改动，再用下一条在相同观察窗口验证。'),
         'insufficient':('先积累，再判断强弱','可用的历史数据还少，暂时不能判断点赞表现好坏。','继续记录下一条作品，不急着凭一次结果改方向。'),
         'missing':('先补数据，再判断','播放或点赞数据还不完整，现在不宜下结论。','补齐这条作品的播放和点赞，再来复盘。'),
     }
     if d:
         title,body,action=choices.get(d.get('state'),choices['missing'])
+        if d.get('state') in ('small','missing') and any(
+            axis.get('metric') in ('completion_rate','image_depth','avg_image_views') and axis.get('status')=='missing'
+            for axis in model.get('scores',())
+        ):
+            action='先补采适用的完播或图文阅读数据，已有互动可作为回看线索。'
         if d.get('state')=='at_or_above' and d.get('rate')==0:
             title,body='还没出现点赞反馈','目前点赞为0，暂时没有积极反馈可供复用。'
             action='再观察一条相近作品，先积累反馈。'
